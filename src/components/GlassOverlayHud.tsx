@@ -1,6 +1,7 @@
 import {
   Camera,
   Command,
+  PanelLeft,
   Play,
   Search,
   SkipBack,
@@ -55,11 +56,13 @@ function renderHudIcon(
       return <Command className={`${sizeClass} ${colorClass}`} />;
     case 'screenshot':
       return <Camera className={`${sizeClass} ${colorClass}`} />;
+    case 'windowSnap':
+      return <PanelLeft className={`${sizeClass} ${colorClass}`} />;
   }
 }
 
 export function GlassOverlayHud({payload, visible, settings}: GlassOverlayHudProps) {
-  if (!payload) return null;
+  if (!payload || settings.displayMode === 'hidden') return null;
 
   const isSide = settings.position === 'sideEdges';
   let positionClass = 'bottom-5 left-1/2 -translate-x-1/2';

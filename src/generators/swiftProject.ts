@@ -1,4 +1,4 @@
-import type {EdgeControlConfig} from '../types/config';
+import type {EdgeControlConfig, TrackpadActionConfig} from '../types/config';
 
 export interface GeneratedSwiftFile {
   path: string;
@@ -12,8 +12,7 @@ function escapeSwiftString(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
 }
 
-function swiftTopAction(config: EdgeControlConfig): string {
-  const action = config.topAction;
+function swiftActionExpr(action: TrackpadActionConfig): string {
   switch (action.type) {
     case 'media':
       return `.media(command: .${action.command})`;
@@ -29,6 +28,8 @@ function swiftTopAction(config: EdgeControlConfig): string {
       }, control: ${action.modifiers.control})`;
     case 'screenshot':
       return `.screenshot(mode: .${action.mode}, copyToClipboard: ${action.copyToClipboard})`;
+    case 'windowSnap':
+      return `.windowSnap(mode: .${action.mode})`;
   }
 }
 
@@ -36,6 +37,8 @@ export function generateSwiftProject(config: EdgeControlConfig): GeneratedSwiftF
   const left = config.zones.leftEdge;
   const right = config.zones.rightEdge;
   const top = config.zones.topTrigger;
+  const topLeft = config.zones.topLeftCorner;
+  const topRight = config.zones.topRightCorner;
   const sd = config.smartDetection;
   const durationSeconds = (config.overlay.durationMs / 1000).toFixed(2);
 
@@ -76,7 +79,7 @@ let package = Package(
     {
       path: 'Sources/EdgeControl/Models/Configuration.swift',
       title: 'Konfiguration & Schema',
-      summary: 'Zonen-Funktionen, Top-Aktion, Smart-Detection-Parameter, Overlay, Haptik und Autostart.',
+      summary: '5 Trackpad-Zonen, Force Click, Window-Snapping, Beschleunigungskurve, Overlay-Modus & Haptik.',
       language: 'swift',
       code: `import Foundation
 import Combine
@@ -128,12 +131,54 @@ public enum ScreenshotMode: String, Codable, CaseIterable {
     case selection, fullScreen, recording
 }
 
+public enum WindowSnapMode: String, Codable, CaseIterable, Identifiable {
+    case leftHalf, rightHalf, maximize, center
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .leftHalf: return "Fenster links"
+        case .rightHalf: return "Fenster rechts"
+        case .maximize: return "Fenster ausfüllen"
+        case .center: return "Fenster zentrieren"
+        }
+    }
+}
+
 public enum HapticIntensity: String, Codable, CaseIterable {
     case light, medium, strong
 }
 
 public enum OverlayPosition: String, Codable, CaseIterable {
     case bottomCenter, center, topRight, sideEdges
+}
+
+public enum OverlayDisplayMode: String, Codable, CaseIterable, Identifiable {
+    case glass, hidden
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .glass: return "Milchglas-Overlay"
+        case .hidden: return "Unsichtbar (nur Haptik)"
+        }
+    }
+}
+
+public enum AccelerationCurve: String, Codable, CaseIterable, Identifiable {
+    case linear, precision, adaptive
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .linear: return "Linear"
+        case .precision: return "Feinfühlig"
+        case .adaptive: return "Adaptiv"
+        }
+    }
 }
 
 public enum SmartPreset: String, Codable, CaseIterable {
@@ -155,6 +200,7 @@ public struct ZoneConfig: Codable, Equatable {
 public struct SmartDetectionConfig: Codable, Equatable {
     public var enabled: Bool
     public var preset: SmartPreset
+    public var accelerationCurve: AccelerationCurve
     public var minHoldMs: Double
     public var directionLockRatio: Double
     public var palmRejection: Bool
@@ -165,13 +211,15 @@ public struct SmartDetectionConfig: Codable, Equatable {
     public var cursorDriftCancel: Bool
     public var minTapMs: Double
     public var maxTapMs: Double
+    public var forceThreshold: Double
 
-    public static func presetValues(_ preset: SmartPreset) -> SmartDetectionConfig {
+    public static func presetValues(_ preset: SmartPreset, keeping curve: AccelerationCurve = .adaptive) -> SmartDetectionConfig {
         switch preset {
         case .strict:
             return SmartDetectionConfig(
                 enabled: true,
                 preset: .strict,
+                accelerationCurve: curve,
                 minHoldMs: 130,
                 directionLockRatio: 2.1,
                 palmRejection: true,
@@ -181,12 +229,14 @@ public struct SmartDetectionConfig: Codable, Equatable {
                 multiTouchCooldownMs: 360,
                 cursorDriftCancel: true,
                 minTapMs: 45,
-                maxTapMs: 240
+                maxTapMs: 240,
+                forceThreshold: 1.55
             )
         case .responsive:
             return SmartDetectionConfig(
                 enabled: true,
                 preset: .responsive,
+                accelerationCurve: curve,
                 minHoldMs: 35,
                 directionLockRatio: 1.25,
                 palmRejection: true,
@@ -196,12 +246,14 @@ public struct SmartDetectionConfig: Codable, Equatable {
                 multiTouchCooldownMs: 140,
                 cursorDriftCancel: true,
                 minTapMs: 20,
-                maxTapMs: 340
+                maxTapMs: 340,
+                forceThreshold: 1.15
             )
         default:
             return SmartDetectionConfig(
                 enabled: true,
                 preset: .balanced,
+                accelerationCurve: curve,
                 minHoldMs: 85,
                 directionLockRatio: 1.65,
                 palmRejection: true,
@@ -211,7 +263,8 @@ public struct SmartDetectionConfig: Codable, Equatable {
                 multiTouchCooldownMs: 260,
                 cursorDriftCancel: true,
                 minTapMs: 35,
-                maxTapMs: 280
+                maxTapMs: 280,
+                forceThreshold: 1.35
             )
         }
     }
@@ -222,6 +275,7 @@ public enum TrackpadAction: Codable, Equatable {
     case shortcut(mode: ShortcutMode, shortcutName: String, scriptPath: String)
     case hotkey(keyLabel: String, keyCode: UInt16, command: Bool, shift: Bool, option: Bool, control: Bool)
     case screenshot(mode: ScreenshotMode, copyToClipboard: Bool)
+    case windowSnap(mode: WindowSnapMode)
 
     public var summaryTitle: String {
         switch self {
@@ -245,11 +299,14 @@ public enum TrackpadAction: Codable, Equatable {
             case .fullScreen: return "Vollbild-Screenshot"
             case .recording: return "Bildschirmaufnahme"
             }
+        case .windowSnap(let mode):
+            return mode.displayName
         }
     }
 }
 
 public struct OverlayConfig: Codable, Equatable {
+    public var displayMode: OverlayDisplayMode
     public var position: OverlayPosition
     public var durationSeconds: Double
     public var showPercent: Bool
@@ -273,7 +330,13 @@ public struct EdgeControlConfig: Codable, Equatable {
     public var leftEdge: ZoneConfig
     public var rightEdge: ZoneConfig
     public var topTrigger: ZoneConfig
+    public var topLeftCorner: ZoneConfig
+    public var topRightCorner: ZoneConfig
     public var topAction: TrackpadAction
+    public var topSecondaryEnabled: Bool
+    public var topSecondaryAction: TrackpadAction
+    public var topLeftAction: TrackpadAction
+    public var topRightAction: TrackpadAction
     public var smartDetection: SmartDetectionConfig
     public var overlay: OverlayConfig
     public var haptics: HapticConfig
@@ -316,10 +379,37 @@ public struct EdgeControlConfig: Codable, Equatable {
             deadzonePercent: ${top.deadzonePercent},
             invertDirection: ${top.invertDirection}
         ),
-        topAction: ${swiftTopAction(config)},
+        topLeftCorner: ZoneConfig(
+            role: .none,
+            enabled: ${topLeft.enabled},
+            triggerMode: .${topLeft.triggerMode},
+            edgeWidthPercent: ${topLeft.edgeWidthPercent},
+            zoneHeightPercent: ${topLeft.zoneHeightPercent},
+            horizontalSpanPercent: ${topLeft.edgeWidthPercent},
+            sensitivity: 1.0,
+            deadzonePercent: ${topLeft.deadzonePercent},
+            invertDirection: false
+        ),
+        topRightCorner: ZoneConfig(
+            role: .none,
+            enabled: ${topRight.enabled},
+            triggerMode: .${topRight.triggerMode},
+            edgeWidthPercent: ${topRight.edgeWidthPercent},
+            zoneHeightPercent: ${topRight.zoneHeightPercent},
+            horizontalSpanPercent: ${topRight.edgeWidthPercent},
+            sensitivity: 1.0,
+            deadzonePercent: ${topRight.deadzonePercent},
+            invertDirection: false
+        ),
+        topAction: ${swiftActionExpr(config.topAction)},
+        topSecondaryEnabled: ${config.topSecondaryEnabled},
+        topSecondaryAction: ${swiftActionExpr(config.topSecondaryAction)},
+        topLeftAction: ${swiftActionExpr(config.topLeftAction)},
+        topRightAction: ${swiftActionExpr(config.topRightAction)},
         smartDetection: SmartDetectionConfig(
             enabled: ${sd.enabled},
             preset: .${sd.preset},
+            accelerationCurve: .${sd.accelerationCurve},
             minHoldMs: ${sd.minHoldMs},
             directionLockRatio: ${sd.directionLockRatio.toFixed(2)},
             palmRejection: ${sd.palmRejection},
@@ -329,9 +419,11 @@ public struct EdgeControlConfig: Codable, Equatable {
             multiTouchCooldownMs: ${sd.multiTouchCooldownMs},
             cursorDriftCancel: ${sd.cursorDriftCancel},
             minTapMs: ${sd.minTapMs},
-            maxTapMs: ${sd.maxTapMs}
+            maxTapMs: ${sd.maxTapMs},
+            forceThreshold: ${sd.forceThreshold.toFixed(2)}
         ),
         overlay: OverlayConfig(
+            displayMode: .${config.overlay.displayMode},
             position: .${config.overlay.position},
             durationSeconds: ${durationSeconds},
             showPercent: ${config.overlay.showPercent},
@@ -389,7 +481,7 @@ public final class ConfigStore: ObservableObject {
     {
       path: 'Sources/EdgeControl/EdgeControlApp.swift',
       title: 'Menüleisten-Agent & Start',
-      summary: 'Dynamische Zuweisung pro Randzone, MenuBarExtra-Popover und SMAppService-Autostart.',
+      summary: 'Steuert Ränder, obere Ecken, Force Click, Overlay-Modus (Milchglas/Unsichtbar) und Autostart.',
       language: 'swift',
       code: `import SwiftUI
 import AppKit
@@ -410,7 +502,7 @@ struct EdgeControlApp: App {
 
         Settings {
             SettingsView(store: coordinator.store, onApplySystem: coordinator.syncSystemSettings)
-                .frame(width: 500, height: 590)
+                .frame(width: 520, height: 620)
         }
     }
 }
@@ -476,17 +568,42 @@ final class AppCoordinator: ObservableObject {
 
         inputEngine.onTopTrigger = { [weak self] in
             guard let self, self.store.config.enabled, self.store.config.topTrigger.enabled else { return }
-            self.haptics.triggerSingle(config: self.store.config.haptics)
-            let feedback = self.actionRegistry.execute(self.store.config.topAction)
-            self.overlay.show(
-                kind: .action,
-                title: feedback.title,
-                valuePercent: nil,
-                detail: feedback.detail,
-                symbol: feedback.symbol,
-                config: self.store.config
-            )
+            self.runAction(self.store.config.topAction, strongHaptic: false)
         }
+
+        inputEngine.onTopSecondaryTrigger = { [weak self] in
+            guard let self,
+                  self.store.config.enabled,
+                  self.store.config.topTrigger.enabled,
+                  self.store.config.topSecondaryEnabled else { return }
+            self.runAction(self.store.config.topSecondaryAction, strongHaptic: true)
+        }
+
+        inputEngine.onCornerTrigger = { [weak self] zone in
+            guard let self, self.store.config.enabled else { return }
+            if zone == .topLeftCorner && self.store.config.topLeftCorner.enabled {
+                self.runAction(self.store.config.topLeftAction, strongHaptic: false)
+            } else if zone == .topRightCorner && self.store.config.topRightCorner.enabled {
+                self.runAction(self.store.config.topRightAction, strongHaptic: false)
+            }
+        }
+    }
+
+    private func runAction(_ action: TrackpadAction, strongHaptic: Bool) {
+        if strongHaptic {
+            haptics.triggerStrong(config: store.config.haptics)
+        } else {
+            haptics.triggerSingle(config: store.config.haptics)
+        }
+        let feedback = actionRegistry.execute(action)
+        overlay.show(
+            kind: .action,
+            title: feedback.title,
+            valuePercent: nil,
+            detail: feedback.detail,
+            symbol: feedback.symbol,
+            config: store.config
+        )
     }
 
     private func applyEdgeRole(_ role: EdgeRole, zone: GestureZone, deltaNormalized: Double, config: EdgeControlConfig) {
@@ -578,15 +695,24 @@ struct MenuBarPopoverView: View {
                 Toggle("Links · \\(store.config.leftEdge.role.displayName)", isOn: $store.config.leftEdge.enabled)
                 Toggle("Rechts · \\(store.config.rightEdge.role.displayName)", isOn: $store.config.rightEdge.enabled)
                 Toggle("Oben · \\(store.config.topAction.summaryTitle)", isOn: $store.config.topTrigger.enabled)
+                Toggle("Ecke links · \\(store.config.topLeftAction.summaryTitle)", isOn: $store.config.topLeftCorner.enabled)
+                Toggle("Ecke rechts · \\(store.config.topRightAction.summaryTitle)", isOn: $store.config.topRightCorner.enabled)
             }
             .font(.subheadline)
             .disabled(!store.config.enabled)
 
-            if store.config.smartDetection.enabled {
-                Text("Smarte Erkennung aktiv")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                if store.config.topSecondaryEnabled {
+                    Text("Force Click oben: \\(store.config.topSecondaryAction.summaryTitle)")
+                }
+                if store.config.overlay.displayMode == .hidden {
+                    Text("Overlay unsichtbar · nur Haptik aktiv")
+                } else if store.config.smartDetection.enabled {
+                    Text("Smarte Erkennung · \\(store.config.smartDetection.accelerationCurve.displayName)")
+                }
             }
+            .font(.caption)
+            .foregroundColor(.secondary)
 
             Divider()
 
@@ -605,7 +731,7 @@ struct MenuBarPopoverView: View {
             .font(.subheadline)
         }
         .padding(14)
-        .frame(width: 270)
+        .frame(width: 286)
     }
 }
 `,
@@ -613,7 +739,7 @@ struct MenuBarPopoverView: View {
     {
       path: 'Sources/EdgeControl/Core/TrackpadInputEngine.swift',
       title: 'Smarte Multitouch-Engine',
-      summary: '7-stufige Erkennung: Handballen-, Schreib-, Mehr-Finger-, Drift-, Haltezeit- und Winkel-Filter.',
+      summary: 'Randzonen, obere Ecken, Force Click, Geschwindigkeitskurve & 7-stufige Zufallsfilter.',
       language: 'swift',
       code: `import Foundation
 import Darwin
@@ -623,6 +749,8 @@ public enum GestureZone {
     case leftEdge
     case rightEdge
     case topTrigger
+    case topLeftCorner
+    case topRightCorner
 }
 
 private struct MTPoint {
@@ -673,18 +801,36 @@ private struct TrackedFinger {
     let startX: Double
     let startY: Double
     var lastY: Double
+    var lastTimestamp: TimeInterval
     var totalDeltaX: Double
     var totalDeltaY: Double
+    var peakForce: Float
     let startTime: TimeInterval
 }
 
-/// Einziges hardwarenahes Modul für MultitouchSupport.framework (Apple Silicon).
-/// Unterscheidet versehentliche Randberührungen (Handballen, Tippen, Cursor-Drift, 2-Finger-Scroll)
-/// von bewussten EdgeControl-Gesten in reinem O(1)-Float-Code ohne RAM-Ballast.
+private func applyAccelerationCurve(rawDelta: Double, speedPerSec: Double, curve: AccelerationCurve) -> Double {
+    switch curve {
+    case .linear:
+        return rawDelta
+    case .precision:
+        let gain = 0.52 + min(0.65, speedPerSec * 0.45)
+        return rawDelta * gain
+    case .adaptive:
+        let clampedSpeed = max(0.0, min(2.6, speedPerSec))
+        let gain = 0.45 + pow(clampedSpeed, 1.35) * 0.58
+        return rawDelta * min(2.25, gain)
+    }
+}
+
+/// Hardwarenahes Modul für MultitouchSupport.framework (Apple Silicon).
+/// Erkennt linke/rechte Ränder, obere Ecken, Force Click auf der oberen Zone
+/// sowie die Geschwindigkeitskurve (langsam fein, schnell grob) in O(1)-Float-Code.
 public final class TrackpadInputEngine {
     public var configProvider: () -> EdgeControlConfig = { .defaultPreset }
     public var onZoneDelta: ((GestureZone, Double) -> Void)?
     public var onTopTrigger: (() -> Void)?
+    public var onTopSecondaryTrigger: (() -> Void)?
+    public var onCornerTrigger: ((GestureZone) -> Void)?
 
     private static weak var sharedInstance: TrackpadInputEngine?
 
@@ -761,7 +907,6 @@ public final class TrackpadInputEngine {
         let smart = cfg.smartDetection
         let activeCount = Int(count)
 
-        // Ebene 2: Mehr-Finger-Ausschluss (Scrollen, Zoomen, Spaces-Wischen)
         if smart.enabled && smart.multiTouchLock && activeCount >= 2 {
             engine.lastMultiTouchTimestamp = timestamp
             for id in engine.trackedFingers.keys {
@@ -785,13 +930,11 @@ public final class TrackpadInputEngine {
             let isStart = (touch.state == 3 || touch.state == 4)
             let isEnd = (touch.state >= 5 || touch.state == 0)
 
-            // Neuer Finger-Kontakt
             if engine.trackedFingers[id] == nil && isStart {
                 guard let zone = engine.detectZone(x: x, y: y, config: cfg) else {
                     continue
                 }
 
-                // Ebene 1 & 2 & 3: Sofort-Reject bei Handballen, Schreib-Sperre oder Mehr-Finger-Nachlauf
                 let palmBlocked = smart.enabled && smart.palmRejection && Double(touch.majorAxis) > smart.maxFingerSize
                 let typingBlocked = smart.enabled && engine.isTypingRecently(cooldownMs: smart.typingCooldownMs)
 
@@ -808,23 +951,29 @@ public final class TrackpadInputEngine {
                     startX: x,
                     startY: y,
                     lastY: y,
+                    lastTimestamp: timestamp,
                     totalDeltaX: 0,
                     totalDeltaY: 0,
+                    peakForce: touch.zTotal,
                     startTime: timestamp
                 )
                 continue
             }
 
             guard var tracked = engine.trackedFingers[id] else { continue }
+            if touch.zTotal > tracked.peakForce {
+                tracked.peakForce = touch.zTotal
+            }
 
-            // Während der Bewegung
             if touch.state == 4 {
                 let deltaY = y - tracked.lastY
+                let dt = max(0.004, timestamp - tracked.lastTimestamp)
+                let speedPerSec = abs(deltaY) / dt
                 tracked.lastY = y
+                tracked.lastTimestamp = timestamp
                 tracked.totalDeltaX = x - tracked.startX
                 tracked.totalDeltaY = y - tracked.startY
 
-                // Handballen wächst während der Berührung → sofort verwerfen
                 if smart.enabled && smart.palmRejection && Double(touch.majorAxis) > smart.maxFingerSize {
                     tracked.phase = .rejected
                 }
@@ -835,7 +984,6 @@ public final class TrackpadInputEngine {
                     let absDX = abs(tracked.totalDeltaX)
                     let absDY = abs(tracked.totalDeltaY)
 
-                    // Ebene 4: Wandert Finger aus der Randzone Richtung Mitte → normaler Cursor
                     let edgeWidth = zoneCfg.edgeWidthPercent / 100.0
                     let driftedInward = smart.enabled && smart.cursorDriftCancel && (
                         (tracked.zone == .leftEdge && x > edgeWidth * 1.45) ||
@@ -846,7 +994,6 @@ public final class TrackpadInputEngine {
                         tracked.phase = .rejected
                     }
 
-                    // Ebene 5: Kandidat prüfen (Haltezeit + Deadzone + vertikaler Winkel)
                     if tracked.phase == .candidate {
                         let holdMs = (timestamp - tracked.startTime) * 1000.0
                         let ratio = absDY / max(absDX, 0.0005)
@@ -860,8 +1007,13 @@ public final class TrackpadInputEngine {
 
                     if tracked.phase == .engaged && abs(deltaY) > 0.0008 {
                         let zone = tracked.zone
+                        let curvedDelta = applyAccelerationCurve(
+                            rawDelta: deltaY,
+                            speedPerSec: speedPerSec,
+                            curve: smart.accelerationCurve
+                        )
                         DispatchQueue.main.async {
-                            engine.onZoneDelta?(zone, deltaY)
+                            engine.onZoneDelta?(zone, curvedDelta)
                         }
                     }
                 }
@@ -869,20 +1021,38 @@ public final class TrackpadInputEngine {
                 engine.trackedFingers[id] = tracked
             }
 
-            // Finger hebt ab
             if isEnd {
-                // Ebene 6: Smarte Tap/Klick-Erkennung für die obere Zone
-                if tracked.zone == .topTrigger && tracked.phase != .rejected {
+                if tracked.phase != .rejected {
                     let durationMs = (timestamp - tracked.startTime) * 1000.0
                     let travel = hypot(tracked.totalDeltaX, tracked.totalDeltaY)
-                    let wantsClick = cfg.topTrigger.triggerMode == .click
                     let minTap = smart.enabled ? smart.minTapMs : 0
                     let maxTap = smart.enabled ? smart.maxTapMs : 420
-                    let validTap = !wantsClick && durationMs >= minTap && durationMs <= maxTap && travel < 0.045
-                    let validClick = wantsClick && touch.zTotal > 1.25
-                    if validTap || validClick {
-                        DispatchQueue.main.async {
-                            engine.onTopTrigger?()
+
+                    if tracked.zone == .topTrigger {
+                        let isForceClick = cfg.topSecondaryEnabled && Double(tracked.peakForce) >= smart.forceThreshold && travel < 0.055
+                        let wantsClick = cfg.topTrigger.triggerMode == .click
+                        let validTap = !wantsClick && durationMs >= minTap && durationMs <= maxTap && travel < 0.045
+                        let validClick = wantsClick && Double(tracked.peakForce) > 1.05 && travel < 0.055
+
+                        if isForceClick {
+                            DispatchQueue.main.async {
+                                engine.onTopSecondaryTrigger?()
+                            }
+                        } else if validTap || validClick {
+                            DispatchQueue.main.async {
+                                engine.onTopTrigger?()
+                            }
+                        }
+                    } else if tracked.zone == .topLeftCorner || tracked.zone == .topRightCorner {
+                        let cornerCfg = tracked.zone == .topLeftCorner ? cfg.topLeftCorner : cfg.topRightCorner
+                        let wantsClick = cornerCfg.triggerMode == .click
+                        let validTap = !wantsClick && durationMs >= minTap && durationMs <= maxTap && travel < 0.05
+                        let validClick = wantsClick && Double(tracked.peakForce) > 1.05 && travel < 0.055
+                        if validTap || validClick {
+                            let zone = tracked.zone
+                            DispatchQueue.main.async {
+                                engine.onCornerTrigger?(zone)
+                            }
                         }
                     }
                 }
@@ -893,14 +1063,30 @@ public final class TrackpadInputEngine {
     }
 
     private func detectZone(x: Double, y: Double, config: EdgeControlConfig) -> GestureZone? {
-        let leftWidth = config.leftEdge.edgeWidthPercent / 100.0
-        let rightStart = 1.0 - (config.rightEdge.edgeWidthPercent / 100.0)
+        // Obere Ecken zuerst prüfen, damit sie nicht von den Randzonen überdeckt werden.
+        if config.topLeftCorner.enabled {
+            let cornerW = config.topLeftCorner.edgeWidthPercent / 100.0
+            let cornerH = config.topLeftCorner.zoneHeightPercent / 100.0
+            if x <= cornerW && y >= (1.0 - cornerH) {
+                return .topLeftCorner
+            }
+        }
+        if config.topRightCorner.enabled {
+            let cornerW = config.topRightCorner.edgeWidthPercent / 100.0
+            let cornerH = config.topRightCorner.zoneHeightPercent / 100.0
+            if x >= (1.0 - cornerW) && y >= (1.0 - cornerH) {
+                return .topRightCorner
+            }
+        }
+
         let topStart = 1.0 - (config.topTrigger.zoneHeightPercent / 100.0)
         let halfSpan = (config.topTrigger.horizontalSpanPercent / 100.0) / 2.0
-
         if config.topTrigger.enabled && y >= topStart && abs(x - 0.5) <= halfSpan {
             return .topTrigger
         }
+
+        let leftWidth = config.leftEdge.edgeWidthPercent / 100.0
+        let rightStart = 1.0 - (config.rightEdge.edgeWidthPercent / 100.0)
         if config.leftEdge.enabled && config.leftEdge.role != .none && x <= leftWidth && y < 0.94 && y > 0.06 {
             return .leftEdge
         }
@@ -919,7 +1105,7 @@ public final class TrackpadInputEngine {
     {
       path: 'Sources/EdgeControl/Core/HapticService.swift',
       title: 'Haptisches Feedback',
-      summary: 'Steuert die Force-Touch-Taptic-Engine über NSHapticFeedbackManager bei Schwellenwerten.',
+      summary: 'Force-Touch-Taptic-Engine inkl. stärkerem Sekundär-Impuls für Force Click.',
       language: 'swift',
       code: `import AppKit
 
@@ -943,6 +1129,11 @@ public final class HapticService {
         perform(intensity: config.intensity)
     }
 
+    public func triggerStrong(config: HapticConfig) {
+        guard config.enabled else { return }
+        perform(intensity: .strong)
+    }
+
     private func perform(intensity: HapticIntensity) {
         let pattern: NSHapticFeedbackManager.FeedbackPattern
         switch intensity {
@@ -960,8 +1151,8 @@ public final class HapticService {
     },
     {
       path: 'Sources/EdgeControl/Actions/ActionRegistry.swift',
-      title: 'Aktionen & System-Steuerung',
-      summary: 'Lautstärke, Stummschalten, Helligkeit, Zoom, Medien, Shortcuts, Hotkeys und Screenshots.',
+      title: 'Aktionen & Fenster-Snapping',
+      summary: 'Lautstärke, Helligkeit, Zoom, Medien, Shortcuts, Hotkeys, Screenshots & AX-Fenster-Snapping.',
       language: 'swift',
       code: `import Foundation
 import AppKit
@@ -1000,6 +1191,8 @@ public final class ActionRegistry {
             )
         case .screenshot(let mode, let copyToClipboard):
             return ScreenshotActionExecutor.run(mode: mode, copyToClipboard: copyToClipboard)
+        case .windowSnap(let mode):
+            return WindowSnapExecutor.run(mode)
         }
     }
 }
@@ -1092,7 +1285,6 @@ public enum SystemBrightnessController {
 
 public enum SystemZoomController {
     public static func step(zoomIn: Bool) -> ActionFeedback {
-        // Keycode 24 = '+', 27 = '-'
         let keyCode: UInt16 = zoomIn ? 24 : 27
         let source = CGEventSource(stateID: .hidSystemState)
         if let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
@@ -1121,7 +1313,6 @@ enum MediaActionExecutor {
             )
         }
 
-        // NX_KEYTYPE_PLAY = 16, NEXT = 17, PREVIOUS = 18
         let keyType: Int32
         let feedback: ActionFeedback
         switch command {
@@ -1249,12 +1440,66 @@ enum ScreenshotActionExecutor {
         return ActionFeedback(title: title, detail: copyToClipboard ? "In Zwischenablage" : "Auf Schreibtisch", symbol: "camera.viewfinder")
     }
 }
+
+enum WindowSnapExecutor {
+    static func run(_ mode: WindowSnapMode) -> ActionFeedback {
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              let screen = NSScreen.main else {
+            return ActionFeedback(title: mode.displayName, detail: "Kein aktives Fenster", symbol: "macwindow")
+        }
+
+        let appElement = AXUIElementCreateApplication(app.processIdentifier)
+        var focusedValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &focusedValue) == .success,
+              let focusedValue else {
+            return ActionFeedback(title: mode.displayName, detail: "Bedienungshilfen nötig", symbol: "lock.shield")
+        }
+
+        let windowElement = focusedValue as! AXUIElement
+        let visible = screen.visibleFrame
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
+        let axTopY = primaryHeight - (visible.origin.y + visible.height)
+
+        var targetRect: CGRect
+        switch mode {
+        case .leftHalf:
+            targetRect = CGRect(x: visible.minX, y: axTopY, width: visible.width / 2.0, height: visible.height)
+        case .rightHalf:
+            targetRect = CGRect(x: visible.minX + visible.width / 2.0, y: axTopY, width: visible.width / 2.0, height: visible.height)
+        case .maximize:
+            targetRect = CGRect(x: visible.minX, y: axTopY, width: visible.width, height: visible.height)
+        case .center:
+            let w = visible.width * 0.72
+            let h = visible.height * 0.76
+            targetRect = CGRect(x: visible.minX + (visible.width - w) / 2.0, y: axTopY + (visible.height - h) / 2.0, width: w, height: h)
+        }
+
+        var origin = CGPoint(x: targetRect.origin.x, y: targetRect.origin.y)
+        var size = CGSize(width: targetRect.size.width, height: targetRect.size.height)
+
+        if let posValue = AXValueCreate(.cgPoint, &origin),
+           let sizeValue = AXValueCreate(.cgSize, &size) {
+            AXUIElementSetAttributeValue(windowElement, kAXPositionAttribute as CFString, posValue)
+            AXUIElementSetAttributeValue(windowElement, kAXSizeAttribute as CFString, sizeValue)
+        }
+
+        let detail: String
+        switch mode {
+        case .leftHalf: detail = "Linke Bildschirmhälfte"
+        case .rightHalf: detail = "Rechte Bildschirmhälfte"
+        case .maximize: detail = "Arbeitsbereich ausgefüllt"
+        case .center: detail = "Mittig ausgerichtet"
+        }
+
+        return ActionFeedback(title: mode.displayName, detail: detail, symbol: "rectangle.split.2x1")
+    }
+}
 `,
     },
     {
       path: 'Sources/EdgeControl/UI/GlassOverlayPanel.swift',
       title: 'Milchglas-Overlay (NSPanel)',
-      summary: 'Klick-durchlässiges, ressourcensparendes macOS-Milchglas-HUD mit Auto-Ausblendung.',
+      summary: 'Klick-durchlässiges macOS-HUD; kann optional komplett unsichtbar geschaltet werden.',
       language: 'swift',
       code: `import AppKit
 import SwiftUI
@@ -1276,6 +1521,11 @@ public final class GlassOverlayController {
         symbol: String,
         config: EdgeControlConfig
     ) {
+        if config.overlay.displayMode == .hidden {
+            hideImmediately()
+            return
+        }
+
         let width: CGFloat = config.overlay.compactMode ? 196 : 236
         let height: CGFloat = valuePercent != nil ? (config.overlay.compactMode ? 52 : 64) : 56
 
@@ -1435,13 +1685,32 @@ private struct VisualEffectGlass: NSViewRepresentable {
     {
       path: 'Sources/EdgeControl/UI/SettingsView.swift',
       title: 'Einstellungsfenster',
-      summary: 'Volle Auswahl direkt auf dem Mac: Rand-Funktionen, Top-Aktion, Smarte Erkennung & System.',
+      summary: 'Konfiguration aller 5 Zonen, Force Click, Window-Snapping, Geschwindigkeitskurve & Overlay-Stil.',
       language: 'swift',
       code: `import SwiftUI
+
+private enum ActionSlot: String, CaseIterable, Identifiable {
+    case topPrimary
+    case topSecondary
+    case topLeft
+    case topRight
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .topPrimary: return "Oben (Tap)"
+        case .topSecondary: return "Oben (Force Click)"
+        case .topLeft: return "Ecke links"
+        case .topRight: return "Ecke rechts"
+        }
+    }
+}
 
 struct SettingsView: View {
     @ObservedObject var store: ConfigStore
     var onApplySystem: () -> Void
+    @State private var selectedSlot: ActionSlot = .topPrimary
 
     var body: some View {
         TabView {
@@ -1458,6 +1727,27 @@ struct SettingsView: View {
                 .tabItem { Label("System", systemImage: "gearshape") }
         }
         .padding(8)
+    }
+
+    private var selectedActionBinding: Binding<TrackpadAction> {
+        Binding(
+            get: {
+                switch selectedSlot {
+                case .topPrimary: return store.config.topAction
+                case .topSecondary: return store.config.topSecondaryAction
+                case .topLeft: return store.config.topLeftAction
+                case .topRight: return store.config.topRightAction
+                }
+            },
+            set: { newValue in
+                switch selectedSlot {
+                case .topPrimary: store.config.topAction = newValue
+                case .topSecondary: store.config.topSecondaryAction = newValue
+                case .topLeft: store.config.topLeftAction = newValue
+                case .topRight: store.config.topRightAction = newValue
+                }
+            }
+        )
     }
 
     private var zonesTab: some View {
@@ -1494,7 +1784,7 @@ struct SettingsView: View {
                 Toggle("Richtung invertieren", isOn: $store.config.rightEdge.invertDirection)
             }
 
-            Section("Obere Zone") {
+            Section("Obere Zone & Force Click") {
                 Toggle("Aktiv", isOn: $store.config.topTrigger.enabled)
                 Picker("Auslösung", selection: $store.config.topTrigger.triggerMode) {
                     Text("Leichtes Tippen").tag(TriggerMode.tap)
@@ -1506,31 +1796,47 @@ struct SettingsView: View {
                 Slider(value: $store.config.topTrigger.horizontalSpanPercent, in: 20...80, step: 2) {
                     Text("Breite mittig: \\(Int(store.config.topTrigger.horizontalSpanPercent))%")
                 }
+                Toggle("Force Click für Sekundär-Aktion", isOn: $store.config.topSecondaryEnabled)
+            }
+
+            Section("Obere Ecken") {
+                Toggle("Ecke oben links aktiv", isOn: $store.config.topLeftCorner.enabled)
+                Slider(value: $store.config.topLeftCorner.edgeWidthPercent, in: 8...24, step: 1) {
+                    Text("Breite links: \\(Int(store.config.topLeftCorner.edgeWidthPercent))%")
+                }
+                Toggle("Ecke oben rechts aktiv", isOn: $store.config.topRightCorner.enabled)
+                Slider(value: $store.config.topRightCorner.edgeWidthPercent, in: 8...24, step: 1) {
+                    Text("Breite rechts: \\(Int(store.config.topRightCorner.edgeWidthPercent))%")
+                }
             }
         }
         .formStyle(.grouped)
     }
 
     private var actionsTab: some View {
+        let actionBinding = selectedActionBinding
         let actionKind = Binding<String>(
             get: {
-                switch store.config.topAction {
+                switch actionBinding.wrappedValue {
                 case .media: return "media"
                 case .shortcut: return "shortcut"
                 case .hotkey: return "hotkey"
                 case .screenshot: return "screenshot"
+                case .windowSnap: return "windowSnap"
                 }
             },
             set: { newValue in
                 switch newValue {
                 case "media":
-                    store.config.topAction = .media(command: .playPause)
+                    actionBinding.wrappedValue = .media(command: .playPause)
                 case "shortcut":
-                    store.config.topAction = .shortcut(mode: .appleShortcut, shortcutName: "Fokus starten", scriptPath: "~/Scripts/toggle.sh")
+                    actionBinding.wrappedValue = .shortcut(mode: .appleShortcut, shortcutName: "Fokus starten", scriptPath: "~/Scripts/toggle.sh")
                 case "hotkey":
-                    store.config.topAction = .hotkey(keyLabel: "Space", keyCode: 49, command: true, shift: false, option: false, control: false)
+                    actionBinding.wrappedValue = .hotkey(keyLabel: "Space", keyCode: 49, command: true, shift: false, option: false, control: false)
                 case "screenshot":
-                    store.config.topAction = .screenshot(mode: .selection, copyToClipboard: true)
+                    actionBinding.wrappedValue = .screenshot(mode: .selection, copyToClipboard: true)
+                case "windowSnap":
+                    actionBinding.wrappedValue = .windowSnap(mode: .leftHalf)
                 default:
                     break
                 }
@@ -1538,9 +1844,15 @@ struct SettingsView: View {
         )
 
         return Form {
-            Section("Obere Zone · Aktionstyp") {
-                Picker("Typ", selection: actionKind) {
+            Section("Ziel-Zone") {
+                Picker("Trigger", selection: $selectedSlot) {
+                    ForEach(ActionSlot.allCases) { slot in
+                        Text(slot.label).tag(slot)
+                    }
+                }
+                Picker("Aktionstyp", selection: actionKind) {
                     Text("Medien").tag("media")
+                    Text("Fenster").tag("windowSnap")
                     Text("Shortcut / Skript").tag("shortcut")
                     Text("Tastenkombination").tag("hotkey")
                     Text("Screenshot").tag("screenshot")
@@ -1548,21 +1860,31 @@ struct SettingsView: View {
             }
 
             Section("Details") {
-                switch store.config.topAction {
+                switch actionBinding.wrappedValue {
                 case .media(let command):
                     Picker("Befehl", selection: Binding(
                         get: { command },
-                        set: { store.config.topAction = .media(command: $0) }
+                        set: { actionBinding.wrappedValue = .media(command: $0) }
                     )) {
                         ForEach(MediaCommand.allCases) { cmd in
                             Text(cmd.displayName).tag(cmd)
                         }
                     }
 
+                case .windowSnap(let mode):
+                    Picker("Anordnung", selection: Binding(
+                        get: { mode },
+                        set: { actionBinding.wrappedValue = .windowSnap(mode: $0) }
+                    )) {
+                        ForEach(WindowSnapMode.allCases) { snap in
+                            Text(snap.displayName).tag(snap)
+                        }
+                    }
+
                 case .shortcut(let mode, let name, let path):
                     Picker("Ausführung", selection: Binding(
                         get: { mode },
-                        set: { store.config.topAction = .shortcut(mode: $0, shortcutName: name, scriptPath: path) }
+                        set: { actionBinding.wrappedValue = .shortcut(mode: $0, shortcutName: name, scriptPath: path) }
                     )) {
                         Text("Apple Shortcut").tag(ShortcutMode.appleShortcut)
                         Text("Shell-Skript").tag(ShortcutMode.shellScript)
@@ -1570,41 +1892,41 @@ struct SettingsView: View {
                     if mode == .appleShortcut {
                         TextField("Shortcut-Name", text: Binding(
                             get: { name },
-                            set: { store.config.topAction = .shortcut(mode: mode, shortcutName: $0, scriptPath: path) }
+                            set: { actionBinding.wrappedValue = .shortcut(mode: mode, shortcutName: $0, scriptPath: path) }
                         ))
                     } else {
                         TextField("Skript-Pfad", text: Binding(
                             get: { path },
-                            set: { store.config.topAction = .shortcut(mode: mode, shortcutName: name, scriptPath: $0) }
+                            set: { actionBinding.wrappedValue = .shortcut(mode: mode, shortcutName: name, scriptPath: $0) }
                         ))
                     }
 
                 case .hotkey(let label, let code, let cmd, let shift, let opt, let ctrl):
                     TextField("Taste (z. B. Space, L, M)", text: Binding(
                         get: { label },
-                        set: { store.config.topAction = .hotkey(keyLabel: $0, keyCode: code, command: cmd, shift: shift, option: opt, control: ctrl) }
+                        set: { actionBinding.wrappedValue = .hotkey(keyLabel: $0, keyCode: code, command: cmd, shift: shift, option: opt, control: ctrl) }
                     ))
                     Toggle("Command (⌘)", isOn: Binding(
                         get: { cmd },
-                        set: { store.config.topAction = .hotkey(keyLabel: label, keyCode: code, command: $0, shift: shift, option: opt, control: ctrl) }
+                        set: { actionBinding.wrappedValue = .hotkey(keyLabel: label, keyCode: code, command: $0, shift: shift, option: opt, control: ctrl) }
                     ))
                     Toggle("Shift (⇧)", isOn: Binding(
                         get: { shift },
-                        set: { store.config.topAction = .hotkey(keyLabel: label, keyCode: code, command: cmd, shift: $0, option: opt, control: ctrl) }
+                        set: { actionBinding.wrappedValue = .hotkey(keyLabel: label, keyCode: code, command: cmd, shift: $0, option: opt, control: ctrl) }
                     ))
                     Toggle("Option (⌥)", isOn: Binding(
                         get: { opt },
-                        set: { store.config.topAction = .hotkey(keyLabel: label, keyCode: code, command: cmd, shift: shift, option: $0, control: ctrl) }
+                        set: { actionBinding.wrappedValue = .hotkey(keyLabel: label, keyCode: code, command: cmd, shift: shift, option: $0, control: ctrl) }
                     ))
                     Toggle("Control (⌃)", isOn: Binding(
                         get: { ctrl },
-                        set: { store.config.topAction = .hotkey(keyLabel: label, keyCode: code, command: cmd, shift: shift, option: opt, control: $0) }
+                        set: { actionBinding.wrappedValue = .hotkey(keyLabel: label, keyCode: code, command: cmd, shift: shift, option: opt, control: $0) }
                     ))
 
                 case .screenshot(let mode, let copy):
                     Picker("Modus", selection: Binding(
                         get: { mode },
-                        set: { store.config.topAction = .screenshot(mode: $0, copyToClipboard: copy) }
+                        set: { actionBinding.wrappedValue = .screenshot(mode: $0, copyToClipboard: copy) }
                     )) {
                         Text("Bereich").tag(ScreenshotMode.selection)
                         Text("Vollbild").tag(ScreenshotMode.fullScreen)
@@ -1613,7 +1935,7 @@ struct SettingsView: View {
                     if mode != .recording {
                         Toggle("In Zwischenablage", isOn: Binding(
                             get: { copy },
-                            set: { store.config.topAction = .screenshot(mode: mode, copyToClipboard: $0) }
+                            set: { actionBinding.wrappedValue = .screenshot(mode: mode, copyToClipboard: $0) }
                         ))
                     }
                 }
@@ -1624,13 +1946,24 @@ struct SettingsView: View {
 
     private var smartDetectionTab: some View {
         Form {
+            Section("Geschwindigkeitskurve") {
+                Picker("Verlauf", selection: $store.config.smartDetection.accelerationCurve) {
+                    ForEach(AccelerationCurve.allCases) { curve in
+                        Text(curve.displayName).tag(curve)
+                    }
+                }
+            }
+
             Section("Intelligente Rand-Erkennung") {
                 Toggle("Zufallsberührungen automatisch filtern", isOn: $store.config.smartDetection.enabled)
                 Picker("Profil", selection: Binding(
                     get: { store.config.smartDetection.preset },
                     set: { preset in
                         if preset != .custom {
-                            store.config.smartDetection = .presetValues(preset)
+                            store.config.smartDetection = .presetValues(
+                                preset,
+                                keeping: store.config.smartDetection.accelerationCurve
+                            )
                         }
                     }
                 )) {
@@ -1641,7 +1974,7 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Schutzregeln") {
+            Section("Schutzregeln & Force Click") {
                 Toggle("Handballen-Filter (Kontaktgröße)", isOn: $store.config.smartDetection.palmRejection)
                 Slider(value: $store.config.smartDetection.maxFingerSize, in: 10...24, step: 0.5) {
                     Text("Max. Fingergröße: \\(String(format: "%.1f", store.config.smartDetection.maxFingerSize))")
@@ -1655,6 +1988,9 @@ struct SettingsView: View {
                 Slider(value: $store.config.smartDetection.typingCooldownMs, in: 0...800, step: 25) {
                     Text("Schreib-Sperre: \\(Int(store.config.smartDetection.typingCooldownMs)) ms")
                 }
+                Slider(value: $store.config.smartDetection.forceThreshold, in: 0.9...2.2, step: 0.05) {
+                    Text("Force-Click-Schwelle: \\(String(format: "%.2f", store.config.smartDetection.forceThreshold))")
+                }
                 Toggle("Mehr-Finger-Sperre (Scroll/Zoom)", isOn: $store.config.smartDetection.multiTouchLock)
                 Toggle("Abbruch bei Cursor-Drift nach innen", isOn: $store.config.smartDetection.cursorDriftCancel)
             }
@@ -1666,17 +2002,24 @@ struct SettingsView: View {
     private var systemTab: some View {
         Form {
             Section("Overlay & Haptik") {
-                Picker("Overlay-Position", selection: $store.config.overlay.position) {
-                    Text("Unten mittig").tag(OverlayPosition.bottomCenter)
-                    Text("Zentriert").tag(OverlayPosition.center)
-                    Text("Oben rechts").tag(OverlayPosition.topRight)
-                    Text("An den Seiten").tag(OverlayPosition.sideEdges)
+                Picker("Overlay-Stil", selection: $store.config.overlay.displayMode) {
+                    ForEach(OverlayDisplayMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
                 }
-                Slider(value: $store.config.overlay.durationSeconds, in: 0.6...3.0, step: 0.1) {
-                    Text("Anzeigedauer: \\(String(format: "%.1f", store.config.overlay.durationSeconds)) s")
+                if store.config.overlay.displayMode == .glass {
+                    Picker("Overlay-Position", selection: $store.config.overlay.position) {
+                        Text("Unten mittig").tag(OverlayPosition.bottomCenter)
+                        Text("Zentriert").tag(OverlayPosition.center)
+                        Text("Oben rechts").tag(OverlayPosition.topRight)
+                        Text("An den Seiten").tag(OverlayPosition.sideEdges)
+                    }
+                    Slider(value: $store.config.overlay.durationSeconds, in: 0.6...3.0, step: 0.1) {
+                        Text("Anzeigedauer: \\(String(format: "%.1f", store.config.overlay.durationSeconds)) s")
+                    }
+                    Toggle("Prozentwert anzeigen", isOn: $store.config.overlay.showPercent)
+                    Toggle("Kompaktes Overlay", isOn: $store.config.overlay.compactMode)
                 }
-                Toggle("Prozentwert anzeigen", isOn: $store.config.overlay.showPercent)
-                Toggle("Kompaktes Overlay", isOn: $store.config.overlay.compactMode)
                 Toggle("Haptisches Feedback", isOn: $store.config.haptics.enabled)
                 Picker("Stärke", selection: $store.config.haptics.intensity) {
                     Text("Leicht").tag(HapticIntensity.light)
@@ -1720,7 +2063,7 @@ struct SettingsView: View {
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.1.0</string>
+    <string>1.2.0</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -1763,11 +2106,11 @@ echo "Danach optional nach /Applications verschieben."
     {
       path: 'README.md',
       title: 'Einrichtung & Architektur',
-      summary: 'Kurzanleitung für dein MacBook Air M5 inkl. Berechtigungen und Smart-Detection-Logik.',
+      summary: 'Kurzanleitung inkl. Berechtigungen, Fenster-Snapping, Force Click und Smart-Detection.',
       language: 'markdown',
       code: `# EdgeControl für MacBook Air M5
 
-Schlanke, modulare macOS-Menüleisten-Utility (~18–35 MB RAM) mit frei belegbaren Trackpad-Zonen, 7-stufiger Zufallsberührungs-Erkennung, nativem Milchglas-Overlay und haptischem Feedback.
+Schlanke, modulare macOS-Menüleisten-Utility (~18–35 MB RAM) mit 5 frei belegbaren Trackpad-Zonen, Force-Click-Sekundäraktion, adaptiver Geschwindigkeitskurve, Fenster-Snapping und optional unsichtbarem Haptik-Modus.
 
 ## 1. Bauen & Starten (einmalig)
 
@@ -1781,19 +2124,18 @@ open /Applications/EdgeControl.app
 
 ## 2. Berechtigungen freigeben
 
-- **Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen** → \`EdgeControl\` aktivieren
+- **Systemeinstellungen → Datenschutz & Sicherheit → Bedienungshilfen** → \`EdgeControl\` aktivieren (nötig für Fenster-Snapping & Hotkeys)
 - **Systemeinstellungen → Datenschutz & Sicherheit → Eingabeüberwachung** → \`EdgeControl\` aktivieren
 
 ## 3. Wie die smarte Erkennung arbeitet
 
-Alle Prüfungen laufen in \`TrackpadInputEngine.swift\` in reinem O(1)-Float-Code:
-
 1. **Handballen-Filter**: Ignoriert breite Kontaktflächen (\`majorAxis > maxFingerSize\`).
 2. **Mehr-Finger-Sperre**: 2+ Finger (Scrollen/Zoomen) beenden Randgesten sofort inklusive Nachlaufzeit.
-3. **Schreib-Sperre**: Prüft über \`CGEventSource.secondsSinceLastEventType(.keyDown)\` ohne Tasten mitzulesen, ob du gerade tippst.
-4. **Origin-Lock & Cursor-Drift**: Bricht ab, sobald ein Finger vom Rand Richtung Trackpad-Mitte wandert.
+3. **Schreib-Sperre**: Prüft über \`CGEventSource.secondsSinceLastEventType(.keyDown)\` ohne Tasten mitzulesen.
+4. **Origin-Lock & Cursor-Drift**: Bricht ab, sobald ein Finger vom Rand Richtung Mitte wandert.
 5. **Haltezeit & Richtungs-Sperre**: Aktiviert erst nach \`minHoldMs\`, Deadzone und steilem Vertikalwinkel (\`|dy| / |dx|\`).
-6. **Obere Zone**: Tap-Zeitfenster (\`minTapMs\` bis \`maxTapMs\`) oder Force-Click-Schwelle.
+6. **Geschwindigkeitskurve**: \`adaptive\` skaliert langsame Züge fein und schnelle Bewegungen grob.
+7. **Obere Ecken & Force Click**: Ecken haben Vorrang vor den Rändern; starkes Drücken (\`zTotal >= forceThreshold\`) löst die Sekundär-Aktion aus.
 `,
     },
   ];

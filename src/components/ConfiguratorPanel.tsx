@@ -2,16 +2,20 @@ import {useEffect, useRef, useState, type ChangeEvent} from 'react';
 import {
   Camera,
   Command,
+  Crosshair,
   Download,
+  PanelLeft,
   Play,
   RotateCcw,
   Sparkles,
   Upload,
 } from 'lucide-react';
 import {
+  ACCELERATION_META,
   EDGE_ROLE_META,
   SMART_PRESETS,
   formatHotkeyString,
+  type AccelerationCurve,
   type AppearanceMode,
   type EdgeControlConfig,
   type EdgeRole,
@@ -19,11 +23,14 @@ import {
   type HapticIntensity,
   type HotkeyActionConfig,
   type MediaCommand,
+  type OverlayDisplayMode,
   type OverlayPosition,
   type ScreenshotMode,
   type SmartDetectionSettings,
   type SmartPreset,
   type TrackpadActionConfig,
+  type TriggerSlotId,
+  type WindowSnapMode,
   type ZoneId,
 } from '../types/config';
 import {downloadConfigJson} from '../utils/exportZip';
@@ -38,7 +45,8 @@ interface ConfiguratorPanelProps {
   selectedZone: ZoneId;
   onSelectZone: (zone: ZoneId) => void;
   onUpdateZone: (zoneId: ZoneId, patch: Partial<GestureZoneDefinition>) => void;
-  onSetTopAction: (action: TrackpadActionConfig) => void;
+  onSetSlotAction: (slot: TriggerSlotId, action: TrackpadActionConfig) => void;
+  onSetTopSecondaryEnabled: (enabled: boolean) => void;
   onUpdateSmartDetection: (patch: Partial<SmartDetectionSettings>) => void;
   onApplySmartPreset: (preset: Exclude<SmartPreset, 'custom'>) => void;
   onUpdateOverlay: (patch: Partial<EdgeControlConfig['overlay']>) => void;
@@ -47,7 +55,8 @@ interface ConfiguratorPanelProps {
   onSetAppearance: (appearance: AppearanceMode) => void;
   onResetConfig: () => void;
   onImportJson: (text: string) => {ok: boolean; error?: string};
-  onPreviewOverlay: (kind: 'volume' | 'brightness' | 'action') => void;
+  onPreviewOverlay: (kind: 'volume' | 'brightness' | 'action', slot?: TriggerSlotId) => void;
+  onOpenCalibration: () => void;
 }
 
 const KEY_CODE_FALLBACK: Record<string, number> = {
@@ -71,6 +80,37 @@ function labelFromKeyEvent(e: KeyboardEvent): string {
   return e.key;
 }
 
+function getSlotAction(config: EdgeControlConfig, slot: TriggerSlotId): TrackpadActionConfig {
+  if (slot === 'topTrigger') return config.topAction;
+  if (slot === 'topSecondaryAction') return config.topSecondaryAction;
+  if (slot === 'topLeftCorner') return config.topLeftAction;
+  return config.topRightAction;
+}
+
+function AccelerationCurvePreview({curve}: {curve: AccelerationCurve}) {
+  const path =
+    curve === 'linear'
+      ? 'M 6 44 L 154 8'
+      : curve === 'precision'
+        ? 'M 6 44 Q 95 40 154 20'
+        : 'M 6 44 C 52 43, 86 33, 154 6';
+
+  return (
+    <svg
+      viewBox="0 0 160 50"
+      aria-hidden="true"
+      className="h-12 w-full rounded-xl bg-black/[0.03] px-1 dark:bg-white/[0.04]"
+    >
+      <line x1="6" y1="44" x2="154" y2="44" stroke="currentColor" strokeOpacity="0.12" strokeWidth="1" />
+      <line x1="6" y1="26" x2="154" y2="26" stroke="currentColor" strokeOpacity="0.08" strokeDasharray="3 3" strokeWidth="1" />
+      <path d={path} fill="none" stroke="var(--accent)" strokeWidth="2.2" strokeLinecap="round" />
+      <text x="8" y="13" fontSize="7" fill="currentColor" opacity="0.55">
+        Tempo →
+      </text>
+    </svg>
+  );
+}
+
 export function ConfiguratorPanel({
   config,
   activeTab,
@@ -78,7 +118,8 @@ export function ConfiguratorPanel({
   selectedZone,
   onSelectZone,
   onUpdateZone,
-  onSetTopAction,
+  onSetSlotAction,
+  onSetTopSecondaryEnabled,
   onUpdateSmartDetection,
   onApplySmartPreset,
   onUpdateOverlay,
@@ -88,13 +129,24 @@ export function ConfiguratorPanel({
   onResetConfig,
   onImportJson,
   onPreviewOverlay,
+  onOpenCalibration,
 }: ConfiguratorPanelProps) {
+  const [actionSlot, setActionSlot] = useState<TriggerSlotId>('topTrigger');
   const [recordingHotkey, setRecordingHotkey] = useState(false);
   const [importStatus, setImportStatus] = useState<{ok: boolean; text: string} | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    if (selectedZone === 'topTrigger' || selectedZone === 'topLeftCorner' || selectedZone === 'topRightCorner') {
+      setActionSlot(selectedZone);
+    }
+  }, [selectedZone]);
+
   const zone = config.zones[selectedZone];
   const smart = config.smartDetection;
+  const currentAction = getSlotAction(config, actionSlot);
+  const isEdgeZone = selectedZone === 'leftEdge' || selectedZone === 'rightEdge';
+  const isCornerZone = selectedZone === 'topLeftCorner' || selectedZone === 'topRightCorner';
 
   useEffect(() => {
     if (!recordingHotkey) return;
@@ -114,12 +166,12 @@ export function ConfiguratorPanel({
           control: e.ctrlKey,
         },
       };
-      onSetTopAction(next);
+      onSetSlotAction(actionSlot, next);
       setRecordingHotkey(false);
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [recordingHotkey, onSetTopAction]);
+  }, [actionSlot, recordingHotkey, onSetSlotAction]);
 
   const handleImportFile = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -146,8 +198,24 @@ export function ConfiguratorPanel({
     {id: 'system', label: 'System'},
   ];
 
+  const zoneButtons: {id: ZoneId; label: string}[] = [
+    {id: 'leftEdge', label: 'Links'},
+    {id: 'rightEdge', label: 'Rechts'},
+    {id: 'topLeftCorner', label: 'Ecke L'},
+    {id: 'topTrigger', label: 'Oben'},
+    {id: 'topRightCorner', label: 'Ecke R'},
+  ];
+
+  const slotButtons: {id: TriggerSlotId; label: string}[] = [
+    {id: 'topTrigger', label: 'Oben · Tap'},
+    {id: 'topSecondaryAction', label: 'Oben · Force'},
+    {id: 'topLeftCorner', label: 'Ecke links'},
+    {id: 'topRightCorner', label: 'Ecke rechts'},
+  ];
+
   const actionTypes: {id: TrackpadActionConfig['type']; label: string; icon: typeof Play}[] = [
     {id: 'media', label: 'Medien', icon: Play},
+    {id: 'windowSnap', label: 'Fenster', icon: PanelLeft},
     {id: 'shortcut', label: 'Shortcut / Skript', icon: Sparkles},
     {id: 'hotkey', label: 'Hotkey', icon: Command},
     {id: 'screenshot', label: 'Screenshot', icon: Camera},
@@ -179,23 +247,24 @@ export function ConfiguratorPanel({
       <div className="mt-5 flex-1 space-y-5">
         {activeTab === 'zones' && (
           <>
-            <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-black/[0.03] p-1 dark:bg-white/[0.04]">
-              {(['leftEdge', 'rightEdge', 'topTrigger'] as ZoneId[]).map((id) => {
-                const item = config.zones[id];
-                const active = selectedZone === id;
+            <div className="grid grid-cols-5 gap-1 rounded-xl bg-black/[0.03] p-1 dark:bg-white/[0.04]">
+              {zoneButtons.map((item) => {
+                const active = selectedZone === item.id;
+                const enabled = config.zones[item.id].enabled;
                 return (
                   <button
-                    key={id}
+                    key={item.id}
                     type="button"
-                    onClick={() => onSelectZone(id)}
-                    className={`rounded-lg px-2 py-2 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                    onClick={() => onSelectZone(item.id)}
+                    className={`rounded-lg px-1.5 py-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
                       active
                         ? 'bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-sm'
-                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        : enabled
+                          ? 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          : 'text-[var(--text-muted)] line-through'
                     }`}
                   >
-                    {id === 'leftEdge' ? 'Links' : id === 'rightEdge' ? 'Rechts' : 'Oben'}
-                    {!item.enabled && <span className="ml-1 text-[var(--text-muted)]">· Aus</span>}
+                    {item.label}
                   </button>
                 );
               })}
@@ -207,9 +276,9 @@ export function ConfiguratorPanel({
                   {zone.label}
                 </h3>
                 <p className="text-[12px] text-[var(--text-muted)]">
-                  {selectedZone === 'topTrigger'
-                    ? 'Aktion unter „Aktionen“ belegbar'
-                    : (EDGE_ROLE_META[zone.role]?.description ?? 'Wähle eine Funktion aus.')}
+                  {isEdgeZone
+                    ? (EDGE_ROLE_META[zone.role]?.description ?? 'Wähle eine Funktion aus.')
+                    : 'Aktion unter „Aktionen“ frei belegbar'}
                 </p>
               </div>
               <MacSwitch
@@ -219,9 +288,8 @@ export function ConfiguratorPanel({
               />
             </div>
 
-            {selectedZone !== 'topTrigger' ? (
+            {isEdgeZone ? (
               <div className="space-y-4">
-                {/* Freie Funktionsauswahl für diese Randzone */}
                 <label className="block space-y-1.5">
                   <span className="text-[12px] font-medium text-[var(--text-secondary)]">
                     Funktion dieser Randzone
@@ -321,6 +389,84 @@ export function ConfiguratorPanel({
                   />
                 </div>
               </div>
+            ) : isCornerZone ? (
+              <div className="space-y-4">
+                <div>
+                  <p className="mb-2 text-[12px] text-[var(--text-secondary)]">Auslösungsart</p>
+                  <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-black/[0.04] p-1 dark:bg-white/[0.05]">
+                    {(['tap', 'click'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => onUpdateZone(selectedZone, {triggerMode: mode})}
+                        className={`rounded-lg py-1.5 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                          zone.triggerMode === mode
+                            ? 'bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-sm'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {mode === 'tap' ? 'Leichtes Tippen' : 'Fester Klick'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between text-[12px]">
+                    <span className="text-[var(--text-secondary)]">Eckenbreite</span>
+                    <span className="font-mono font-medium text-[var(--text-primary)]">
+                      {zone.edgeWidthPercent}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={8}
+                    max={24}
+                    step={1}
+                    value={zone.edgeWidthPercent}
+                    disabled={!zone.enabled}
+                    onChange={(e) =>
+                      onUpdateZone(selectedZone, {
+                        edgeWidthPercent: Number(e.target.value),
+                        horizontalSpanPercent: Number(e.target.value),
+                      })
+                    }
+                    className="mac-range"
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between text-[12px]">
+                    <span className="text-[var(--text-secondary)]">Eckenhöhe</span>
+                    <span className="font-mono font-medium text-[var(--text-primary)]">
+                      {zone.zoneHeightPercent}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={10}
+                    max={24}
+                    step={1}
+                    value={zone.zoneHeightPercent}
+                    disabled={!zone.enabled}
+                    onChange={(e) =>
+                      onUpdateZone(selectedZone, {zoneHeightPercent: Number(e.target.value)})
+                    }
+                    className="mac-range"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActionSlot(selectedZone);
+                    onTabChange('actions');
+                  }}
+                  className="w-full rounded-xl border border-[var(--border-hairline)] px-4 py-2 text-[12px] font-medium text-[var(--accent)] transition-colors hover:bg-[var(--accent-soft)] whitespace-nowrap"
+                >
+                  Aktion für diese Ecke wählen →
+                </button>
+              </div>
             ) : (
               <div className="space-y-4">
                 <div>
@@ -374,7 +520,7 @@ export function ConfiguratorPanel({
                   <input
                     type="range"
                     min={20}
-                    max={80}
+                    max={64}
                     step={2}
                     value={zone.horizontalSpanPercent}
                     disabled={!zone.enabled}
@@ -385,31 +531,73 @@ export function ConfiguratorPanel({
                   />
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onTabChange('actions')}
-                  className="w-full rounded-xl border border-[var(--border-hairline)] px-4 py-2 text-[12px] font-medium text-[var(--accent)] transition-colors hover:bg-[var(--accent-soft)] whitespace-nowrap"
-                >
-                  Aktion für oben auswählen →
-                </button>
+                <div className="flex items-center justify-between rounded-xl border border-[var(--border-hairline)] px-3.5 py-2.5">
+                  <div className="pr-2">
+                    <p className="text-[12px] font-medium text-[var(--text-primary)]">
+                      Force Click für Sekundär-Aktion
+                    </p>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Starkes Drücken löst eine zweite Aktion aus
+                    </p>
+                  </div>
+                  <MacSwitch
+                    checked={config.topSecondaryEnabled}
+                    disabled={!zone.enabled}
+                    onChange={onSetTopSecondaryEnabled}
+                    label="Force Click aktivieren"
+                  />
+                </div>
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActionSlot('topTrigger');
+                      onTabChange('actions');
+                    }}
+                    className="flex-1 rounded-xl border border-[var(--border-hairline)] px-3 py-2 text-[12px] font-medium text-[var(--accent)] transition-colors hover:bg-[var(--accent-soft)] whitespace-nowrap"
+                  >
+                    Tap-Aktion →
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActionSlot('topSecondaryAction');
+                      onTabChange('actions');
+                    }}
+                    disabled={!config.topSecondaryEnabled}
+                    className="flex-1 rounded-xl border border-[var(--border-hairline)] px-3 py-2 text-[12px] font-medium text-[var(--accent)] transition-colors hover:bg-[var(--accent-soft)] disabled:opacity-45 whitespace-nowrap"
+                  >
+                    Force-Aktion →
+                  </button>
+                </div>
               </div>
             )}
 
-            <div className="pt-2 border-t border-[var(--border-hairline)]">
+            <div className="flex flex-col gap-2 pt-3 border-t border-[var(--border-hairline)]">
+              <button
+                type="button"
+                onClick={onOpenCalibration}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] px-4 py-2 text-[12px] font-medium text-white transition-colors hover:bg-[var(--accent-hover)] whitespace-nowrap"
+              >
+                <Crosshair className="h-3.5 w-3.5" />
+                Kalibrierungs-Assistent starten
+              </button>
               <button
                 type="button"
                 onClick={() =>
                   onPreviewOverlay(
-                    selectedZone === 'topTrigger'
-                      ? 'action'
-                      : zone.role === 'brightness'
+                    isEdgeZone
+                      ? zone.role === 'brightness'
                         ? 'brightness'
                         : 'volume'
+                      : 'action',
+                    isEdgeZone ? undefined : selectedZone
                   )
                 }
                 className="w-full rounded-xl border border-[var(--border-strong)] px-4 py-2 text-[12px] font-medium text-[var(--text-primary)] transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06] whitespace-nowrap"
               >
-                Overlay für diese Zone testen
+                Zone testen
               </button>
             </div>
           </>
@@ -417,41 +605,54 @@ export function ConfiguratorPanel({
 
         {activeTab === 'actions' && (
           <div className="space-y-4">
-            <div>
-              <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">
-                Belegung der oberen Zone
-              </h3>
-              <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-                Die Ränder stellst du direkt unter „Zonen“ frei auf Lautstärke, Helligkeit, Zoom oder Medien-Skip ein.
-              </p>
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-black/[0.04] p-1 dark:bg-white/[0.05]">
+              {slotButtons.map((slot) => (
+                <button
+                  key={slot.id}
+                  type="button"
+                  onClick={() => {
+                    setRecordingHotkey(false);
+                    setActionSlot(slot.id);
+                  }}
+                  className={`rounded-lg px-2 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    actionSlot === slot.id
+                      ? 'bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-sm'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {slot.label}
+                </button>
+              ))}
             </div>
 
             <div className="grid grid-cols-2 gap-2">
               {actionTypes.map(({id, label, icon: Icon}) => {
-                const active = config.topAction.type === id;
+                const active = currentAction.type === id;
                 return (
                   <button
                     key={id}
                     type="button"
                     onClick={() => {
                       setRecordingHotkey(false);
-                      if (id === 'media') onSetTopAction({type: 'media', command: 'playPause'});
+                      if (id === 'media') onSetSlotAction(actionSlot, {type: 'media', command: 'playPause'});
+                      if (id === 'windowSnap')
+                        onSetSlotAction(actionSlot, {type: 'windowSnap', mode: 'leftHalf'});
                       if (id === 'shortcut')
-                        onSetTopAction({
+                        onSetSlotAction(actionSlot, {
                           type: 'shortcut',
                           mode: 'appleShortcut',
                           shortcutName: 'Fokus starten',
                           scriptPath: '~/Scripts/toggle.sh',
                         });
                       if (id === 'hotkey')
-                        onSetTopAction({
+                        onSetSlotAction(actionSlot, {
                           type: 'hotkey',
                           keyLabel: 'Leertaste',
                           keyCode: 49,
                           modifiers: {command: true, shift: false, option: false, control: false},
                         });
                       if (id === 'screenshot')
-                        onSetTopAction({
+                        onSetSlotAction(actionSlot, {
                           type: 'screenshot',
                           mode: 'selection',
                           copyToClipboard: true,
@@ -471,7 +672,7 @@ export function ConfiguratorPanel({
             </div>
 
             <div className="space-y-3 pt-3 border-t border-[var(--border-hairline)]">
-              {config.topAction.type === 'media' && (
+              {currentAction.type === 'media' && (
                 <div className="space-y-2">
                   <p className="text-[12px] text-[var(--text-secondary)]">Medienbefehl</p>
                   {(
@@ -485,9 +686,9 @@ export function ConfiguratorPanel({
                     <button
                       key={item.id}
                       type="button"
-                      onClick={() => onSetTopAction({type: 'media', command: item.id})}
+                      onClick={() => onSetSlotAction(actionSlot, {type: 'media', command: item.id})}
                       className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-[13px] transition-colors ${
-                        config.topAction.type === 'media' && config.topAction.command === item.id
+                        currentAction.type === 'media' && currentAction.command === item.id
                           ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
                           : 'border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                       }`}
@@ -498,8 +699,37 @@ export function ConfiguratorPanel({
                 </div>
               )}
 
-              {config.topAction.type === 'shortcut' && (() => {
-                const shortcutAction = config.topAction;
+              {currentAction.type === 'windowSnap' && (
+                <div className="space-y-2">
+                  <p className="text-[12px] text-[var(--text-secondary)]">
+                    Fenster-Anordnung (benötigt Bedienungshilfen auf dem Mac)
+                  </p>
+                  {(
+                    [
+                      {id: 'leftHalf', label: 'Fenster links'},
+                      {id: 'rightHalf', label: 'Fenster rechts'},
+                      {id: 'maximize', label: 'Fenster ausfüllen'},
+                      {id: 'center', label: 'Fenster zentrieren'},
+                    ] as {id: WindowSnapMode; label: string}[]
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onSetSlotAction(actionSlot, {type: 'windowSnap', mode: item.id})}
+                      className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-[13px] transition-colors ${
+                        currentAction.type === 'windowSnap' && currentAction.mode === item.id
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
+                          : 'border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span>{item.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {currentAction.type === 'shortcut' && (() => {
+                const shortcutAction = currentAction;
                 return (
                   <div className="space-y-3">
                     <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-black/[0.04] p-1 dark:bg-white/[0.05]">
@@ -507,7 +737,7 @@ export function ConfiguratorPanel({
                         <button
                           key={m}
                           type="button"
-                          onClick={() => onSetTopAction({...shortcutAction, mode: m})}
+                          onClick={() => onSetSlotAction(actionSlot, {...shortcutAction, mode: m})}
                           className={`rounded-lg py-1.5 text-[12px] font-medium whitespace-nowrap ${
                             shortcutAction.mode === m
                               ? 'bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-sm'
@@ -528,7 +758,7 @@ export function ConfiguratorPanel({
                           type="text"
                           value={shortcutAction.shortcutName}
                           onChange={(e) =>
-                            onSetTopAction({...shortcutAction, shortcutName: e.target.value})
+                            onSetSlotAction(actionSlot, {...shortcutAction, shortcutName: e.target.value})
                           }
                           placeholder="z. B. Fokus starten"
                           className="w-full rounded-xl border border-[var(--border-strong)] bg-transparent px-3 py-2 text-[13px] text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
@@ -543,7 +773,7 @@ export function ConfiguratorPanel({
                           type="text"
                           value={shortcutAction.scriptPath}
                           onChange={(e) =>
-                            onSetTopAction({...shortcutAction, scriptPath: e.target.value})
+                            onSetSlotAction(actionSlot, {...shortcutAction, scriptPath: e.target.value})
                           }
                           placeholder="~/Scripts/mein-skript.sh"
                           className="w-full rounded-xl border border-[var(--border-strong)] bg-transparent px-3 py-2 font-mono text-[12px] text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
@@ -554,7 +784,7 @@ export function ConfiguratorPanel({
                 );
               })()}
 
-              {config.topAction.type === 'hotkey' && (
+              {currentAction.type === 'hotkey' && (
                 <div className="space-y-3">
                   <button
                     type="button"
@@ -568,7 +798,7 @@ export function ConfiguratorPanel({
                     <p className="font-mono text-[16px] font-semibold">
                       {recordingHotkey
                         ? 'Taste drücken…'
-                        : formatHotkeyString(config.topAction)}
+                        : formatHotkeyString(currentAction)}
                     </p>
                     <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
                       {recordingHotkey
@@ -587,19 +817,18 @@ export function ConfiguratorPanel({
                       ] as const
                     ).map((mod) => {
                       const active =
-                        config.topAction.type === 'hotkey' &&
-                        config.topAction.modifiers[mod.key];
+                        currentAction.type === 'hotkey' && currentAction.modifiers[mod.key];
                       return (
                         <button
                           key={mod.key}
                           type="button"
                           onClick={() => {
-                            if (config.topAction.type !== 'hotkey') return;
-                            onSetTopAction({
-                              ...config.topAction,
+                            if (currentAction.type !== 'hotkey') return;
+                            onSetSlotAction(actionSlot, {
+                              ...currentAction,
                               modifiers: {
-                                ...config.topAction.modifiers,
-                                [mod.key]: !config.topAction.modifiers[mod.key],
+                                ...currentAction.modifiers,
+                                [mod.key]: !currentAction.modifiers[mod.key],
                               },
                             });
                           }}
@@ -617,8 +846,8 @@ export function ConfiguratorPanel({
                 </div>
               )}
 
-              {config.topAction.type === 'screenshot' && (() => {
-                const shotAction = config.topAction;
+              {currentAction.type === 'screenshot' && (() => {
+                const shotAction = currentAction;
                 return (
                   <div className="space-y-3">
                     <div className="space-y-2">
@@ -632,7 +861,7 @@ export function ConfiguratorPanel({
                         <button
                           key={item.id}
                           type="button"
-                          onClick={() => onSetTopAction({...shotAction, mode: item.id})}
+                          onClick={() => onSetSlotAction(actionSlot, {...shotAction, mode: item.id})}
                           className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-[13px] transition-colors ${
                             shotAction.mode === item.id
                               ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
@@ -652,7 +881,7 @@ export function ConfiguratorPanel({
                         <MacSwitch
                           checked={shotAction.copyToClipboard}
                           onChange={(next) =>
-                            onSetTopAction({...shotAction, copyToClipboard: next})
+                            onSetSlotAction(actionSlot, {...shotAction, copyToClipboard: next})
                           }
                           label="Screenshot in Zwischenablage"
                         />
@@ -666,10 +895,10 @@ export function ConfiguratorPanel({
             <div className="pt-2 border-t border-[var(--border-hairline)]">
               <button
                 type="button"
-                onClick={() => onPreviewOverlay('action')}
+                onClick={() => onPreviewOverlay('action', actionSlot)}
                 className="w-full rounded-xl bg-[var(--accent)] px-4 py-2 text-[12px] font-medium text-white transition-colors hover:bg-[var(--accent-hover)] whitespace-nowrap"
               >
-                Aktuelle Aktion auslösen
+                Diese Aktion auslösen
               </button>
             </div>
           </div>
@@ -693,6 +922,35 @@ export function ConfiguratorPanel({
                 }
                 label="Smarte Rand-Erkennung aktivieren"
               />
+            </div>
+
+            {/* Geschwindigkeitskurve */}
+            <div className="space-y-2 pb-3 border-b border-[var(--border-hairline)]">
+              <p className="text-[12px] font-medium text-[var(--text-secondary)]">
+                Geschwindigkeitskurve
+              </p>
+              <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-black/[0.04] p-1 dark:bg-white/[0.05]">
+                {(['linear', 'precision', 'adaptive'] as AccelerationCurve[]).map((curve) => (
+                  <button
+                    key={curve}
+                    type="button"
+                    onClick={() =>
+                      onUpdateSmartDetection({accelerationCurve: curve, preset: smart.preset})
+                    }
+                    className={`rounded-lg py-1.5 text-[12px] font-medium whitespace-nowrap transition-colors ${
+                      smart.accelerationCurve === curve
+                        ? 'bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-sm'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {ACCELERATION_META[curve].label}
+                  </button>
+                ))}
+              </div>
+              <AccelerationCurvePreview curve={smart.accelerationCurve} />
+              <p className="text-[11px] text-[var(--text-muted)]">
+                {ACCELERATION_META[smart.accelerationCurve].description}
+              </p>
             </div>
 
             {/* Profil-Auswahl */}
@@ -783,19 +1041,19 @@ export function ConfiguratorPanel({
 
               <div>
                 <div className="mb-1 flex items-center justify-between text-[12px]">
-                  <span className="text-[var(--text-secondary)]">Max. Kontaktgröße (Handballen-Grenze)</span>
+                  <span className="text-[var(--text-secondary)]">Force-Click-Schwelle (oben)</span>
                   <span className="font-mono font-medium text-[var(--text-primary)]">
-                    {smart.maxFingerSize.toFixed(1)}
+                    {smart.forceThreshold.toFixed(2)}
                   </span>
                 </div>
                 <input
                   type="range"
-                  min={10}
-                  max={24}
-                  step={0.5}
-                  value={smart.maxFingerSize}
+                  min={0.9}
+                  max={2.2}
+                  step={0.05}
+                  value={smart.forceThreshold}
                   onChange={(e) =>
-                    onUpdateSmartDetection({maxFingerSize: Number(e.target.value)})
+                    onUpdateSmartDetection({forceThreshold: Number(e.target.value)})
                   }
                   className="mac-range"
                 />
@@ -834,6 +1092,15 @@ export function ConfiguratorPanel({
                 </div>
               </div>
             </div>
+
+            <button
+              type="button"
+              onClick={onOpenCalibration}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] px-4 py-2 text-[12px] font-medium text-[var(--text-primary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+            >
+              <Crosshair className="h-3.5 w-3.5" />
+              Werte per Assistent kalibrieren
+            </button>
           </div>
         )}
 
@@ -841,70 +1108,104 @@ export function ConfiguratorPanel({
           <div className="space-y-5">
             <div className="space-y-3">
               <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">
-                Milchglas-Overlay
+                Overlay-Stil
               </h3>
 
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-black/[0.04] p-1 dark:bg-white/[0.05]">
                 {(
                   [
-                    {id: 'bottomCenter', label: 'Unten mittig'},
-                    {id: 'center', label: 'Zentriert'},
-                    {id: 'topRight', label: 'Oben rechts'},
-                    {id: 'sideEdges', label: 'An den Seiten'},
-                  ] as {id: OverlayPosition; label: string}[]
-                ).map((pos) => (
+                    {id: 'glass', label: 'Milchglas-Overlay'},
+                    {id: 'hidden', label: 'Unsichtbar (Haptik)'},
+                  ] as {id: OverlayDisplayMode; label: string}[]
+                ).map((mode) => (
                   <button
-                    key={pos.id}
+                    key={mode.id}
                     type="button"
-                    onClick={() => {
-                      onUpdateOverlay({position: pos.id});
-                      onPreviewOverlay('volume');
-                    }}
-                    className={`rounded-xl border px-3 py-2 text-[12px] font-medium transition-colors whitespace-nowrap ${
-                      config.overlay.position === pos.id
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                        : 'border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    onClick={() => onUpdateOverlay({displayMode: mode.id})}
+                    className={`rounded-lg py-1.5 text-[12px] font-medium whitespace-nowrap transition-colors ${
+                      config.overlay.displayMode === mode.id
+                        ? 'bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-sm'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    {pos.label}
+                    {mode.label}
                   </button>
                 ))}
               </div>
 
-              <div>
-                <div className="mb-1.5 flex items-center justify-between text-[12px]">
-                  <span className="text-[var(--text-secondary)]">Anzeigedauer</span>
-                  <span className="font-mono font-medium text-[var(--text-primary)]">
-                    {(config.overlay.durationMs / 1000).toFixed(1)} s
-                  </span>
+              {config.overlay.displayMode === 'hidden' && (
+                <p className="text-[12px] text-[var(--text-muted)]">
+                  Es erscheint kein Fenster auf dem Bildschirm — du spürst jede Stufe und Aktion ausschließlich über die Taptic Engine.
+                </p>
+              )}
+
+              <div
+                className={`space-y-3 ${
+                  config.overlay.displayMode === 'hidden' ? 'opacity-45 pointer-events-none' : ''
+                }`}
+              >
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      {id: 'bottomCenter', label: 'Unten mittig'},
+                      {id: 'center', label: 'Zentriert'},
+                      {id: 'topRight', label: 'Oben rechts'},
+                      {id: 'sideEdges', label: 'An den Seiten'},
+                    ] as {id: OverlayPosition; label: string}[]
+                  ).map((pos) => (
+                    <button
+                      key={pos.id}
+                      type="button"
+                      onClick={() => {
+                        onUpdateOverlay({position: pos.id});
+                        onPreviewOverlay('volume');
+                      }}
+                      className={`rounded-xl border px-3 py-2 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                        config.overlay.position === pos.id
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                          : 'border-[var(--border-hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {pos.label}
+                    </button>
+                  ))}
                 </div>
-                <input
-                  type="range"
-                  min={600}
-                  max={3000}
-                  step={100}
-                  value={config.overlay.durationMs}
-                  onChange={(e) => onUpdateOverlay({durationMs: Number(e.target.value)})}
-                  className="mac-range"
-                />
-              </div>
 
-              <div className="flex items-center justify-between">
-                <span className="text-[13px] text-[var(--text-primary)]">Prozentwert anzeigen</span>
-                <MacSwitch
-                  checked={config.overlay.showPercent}
-                  onChange={(next) => onUpdateOverlay({showPercent: next})}
-                  label="Prozentwert im Overlay anzeigen"
-                />
-              </div>
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between text-[12px]">
+                    <span className="text-[var(--text-secondary)]">Anzeigedauer</span>
+                    <span className="font-mono font-medium text-[var(--text-primary)]">
+                      {(config.overlay.durationMs / 1000).toFixed(1)} s
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={600}
+                    max={3000}
+                    step={100}
+                    value={config.overlay.durationMs}
+                    onChange={(e) => onUpdateOverlay({durationMs: Number(e.target.value)})}
+                    className="mac-range"
+                  />
+                </div>
 
-              <div className="flex items-center justify-between">
-                <span className="text-[13px] text-[var(--text-primary)]">Kompakte Größe</span>
-                <MacSwitch
-                  checked={config.overlay.compactMode}
-                  onChange={(next) => onUpdateOverlay({compactMode: next})}
-                  label="Kompaktes Overlay"
-                />
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] text-[var(--text-primary)]">Prozentwert anzeigen</span>
+                  <MacSwitch
+                    checked={config.overlay.showPercent}
+                    onChange={(next) => onUpdateOverlay({showPercent: next})}
+                    label="Prozentwert im Overlay anzeigen"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] text-[var(--text-primary)]">Kompakte Größe</span>
+                  <MacSwitch
+                    checked={config.overlay.compactMode}
+                    onChange={(next) => onUpdateOverlay({compactMode: next})}
+                    label="Kompaktes Overlay"
+                  />
+                </div>
               </div>
             </div>
 

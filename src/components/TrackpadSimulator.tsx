@@ -1,12 +1,14 @@
 import {useEffect, useRef, useState, type PointerEvent as ReactPointerEvent} from 'react';
-import {Search, SkipForward, Sun, Volume2, Zap} from 'lucide-react';
+import {CornerUpLeft, CornerUpRight, Crosshair, Search, SkipForward, Sun, Volume2, Zap} from 'lucide-react';
 import {
   EDGE_ROLE_META,
+  applyAccelerationCurve,
   formatActionSummary,
   type DetectionFeedback,
   type EdgeControlConfig,
   type EdgeRole,
   type SimulatedTouchKind,
+  type TriggerSlotId,
   type ZoneId,
 } from '../types/config';
 
@@ -23,7 +25,8 @@ interface TrackpadSimulatorProps {
     contactX: number,
     contactY: number
   ) => void;
-  onTriggerTopAction: (contactX: number, contactY: number) => void;
+  onTriggerSlot: (slot: TriggerSlotId, contactX: number, contactY: number) => void;
+  onOpenCalibration: () => void;
   hapticPulse: {id: number; x: number; y: number} | null;
 }
 
@@ -33,7 +36,9 @@ interface ActiveDrag {
   startX: number;
   startY: number;
   lastY: number;
+  lastTime: number;
   startTime: number;
+  shiftForce: boolean;
   rejectReason?: string;
 }
 
@@ -80,7 +85,8 @@ export function TrackpadSimulator({
   brightness,
   zoomLevel,
   onEdgeSwipe,
-  onTriggerTopAction,
+  onTriggerSlot,
+  onOpenCalibration,
   hapticPulse,
 }: TrackpadSimulatorProps) {
   const padRef = useRef<HTMLDivElement>(null);
@@ -108,18 +114,40 @@ export function TrackpadSimulator({
   const leftZone = config.zones.leftEdge;
   const rightZone = config.zones.rightEdge;
   const topZone = config.zones.topTrigger;
+  const topLeftCorner = config.zones.topLeftCorner;
+  const topRightCorner = config.zones.topRightCorner;
+
   const actionSummary = formatActionSummary(config.topAction);
+  const secondarySummary = formatActionSummary(config.topSecondaryAction);
+  const leftCornerSummary = formatActionSummary(config.topLeftAction);
+  const rightCornerSummary = formatActionSummary(config.topRightAction);
   const smart = config.smartDetection;
 
   const resolveZone = (nx: number, ny: number): ZoneId | null => {
-    const leftEnd = leftZone.edgeWidthPercent / 100;
-    const rightStart = 1 - rightZone.edgeWidthPercent / 100;
+    // Obere Ecken zuerst prüfen, damit sie nicht von den Randzonen überdeckt werden.
+    if (
+      topLeftCorner.enabled &&
+      nx <= topLeftCorner.edgeWidthPercent / 100 &&
+      ny <= topLeftCorner.zoneHeightPercent / 100
+    ) {
+      return 'topLeftCorner';
+    }
+    if (
+      topRightCorner.enabled &&
+      nx >= 1 - topRightCorner.edgeWidthPercent / 100 &&
+      ny <= topRightCorner.zoneHeightPercent / 100
+    ) {
+      return 'topRightCorner';
+    }
+
     const topEnd = topZone.zoneHeightPercent / 100;
     const halfSpan = topZone.horizontalSpanPercent / 200;
-
     if (topZone.enabled && ny <= topEnd && Math.abs(nx - 0.5) <= halfSpan) {
       return 'topTrigger';
     }
+
+    const leftEnd = leftZone.edgeWidthPercent / 100;
+    const rightStart = 1 - rightZone.edgeWidthPercent / 100;
     if (leftZone.enabled && leftZone.role !== 'none' && nx <= leftEnd && ny >= 0.06 && ny <= 0.94) {
       return 'leftEdge';
     }
@@ -168,7 +196,6 @@ export function TrackpadSimulator({
     const realTyping =
       smart.typingCooldownMs > 0 && now - lastKeyTimestampRef.current < smart.typingCooldownMs;
 
-    // Ebene 1–3: Sofort-Filter
     if (smart.enabled) {
       if (smart.multiTouchLock && touchKind === 'twoFinger') {
         dragRef.current = {
@@ -177,7 +204,9 @@ export function TrackpadSimulator({
           startX: coords.nx,
           startY: coords.ny,
           lastY: coords.ny,
+          lastTime: now,
           startTime: now,
+          shiftForce: false,
           rejectReason: 'Verworfen: 2-Finger-Scroll/Zoom aktiv',
         };
         setDetection({phase: 'rejected', reason: 'Verworfen: 2-Finger-Scroll/Zoom aktiv'});
@@ -191,7 +220,9 @@ export function TrackpadSimulator({
           startX: coords.nx,
           startY: coords.ny,
           lastY: coords.ny,
+          lastTime: now,
           startTime: now,
+          shiftForce: false,
           rejectReason: `Verworfen: Handballen (${21} > ${smart.maxFingerSize.toFixed(1)})`,
         };
         setDetection({
@@ -208,7 +239,9 @@ export function TrackpadSimulator({
           startX: coords.nx,
           startY: coords.ny,
           lastY: coords.ny,
+          lastTime: now,
           startTime: now,
+          shiftForce: false,
           rejectReason: 'Verworfen: Schreib-Sperre nach Tastendruck',
         };
         setDetection({phase: 'rejected', reason: 'Verworfen: Schreib-Sperre nach Tastendruck'});
@@ -223,13 +256,27 @@ export function TrackpadSimulator({
       startX: coords.nx,
       startY: coords.ny,
       lastY: coords.ny,
+      lastTime: now,
       startTime: now,
+      shiftForce: e.shiftKey,
     };
 
     if (hit === 'topTrigger') {
+      const wantsForce =
+        config.topSecondaryEnabled && (touchKind === 'forceClick' || e.shiftKey);
       setDetection({
         phase: 'candidate',
-        reason: 'Prüfe Tap / Klick…',
+        reason: wantsForce
+          ? `Force Click erkannt → ${secondarySummary.title}`
+          : 'Prüfe Tap / Force Click…',
+      });
+    } else if (hit === 'topLeftCorner' || hit === 'topRightCorner') {
+      setDetection({
+        phase: 'candidate',
+        reason:
+          hit === 'topLeftCorner'
+            ? `Ecke links · ${leftCornerSummary.title}`
+            : `Ecke rechts · ${rightCornerSummary.title}`,
       });
     } else if (initialPhase === 'candidate') {
       setDetection({
@@ -258,8 +305,11 @@ export function TrackpadSimulator({
 
     if (drag.phase === 'rejected') return;
 
+    const now = performance.now();
+    const dtSec = Math.max(0.008, (now - drag.lastTime) / 1000);
     const deltaY = drag.lastY - coords.ny; // Nach oben ziehen = positiv
     drag.lastY = coords.ny;
+    drag.lastTime = now;
 
     if (drag.zone === 'leftEdge' || drag.zone === 'rightEdge') {
       const zoneCfg = drag.zone === 'leftEdge' ? leftZone : rightZone;
@@ -268,7 +318,6 @@ export function TrackpadSimulator({
       const deadzone = zoneCfg.deadzonePercent / 100;
       const edgeWidth = zoneCfg.edgeWidthPercent / 100;
 
-      // Ebene 4: Cursor-Drift Richtung Mitte
       const driftedInward =
         smart.enabled &&
         smart.cursorDriftCancel &&
@@ -282,9 +331,8 @@ export function TrackpadSimulator({
         return;
       }
 
-      // Ebene 5: Haltezeit + Deadzone + vertikale Richtungs-Sperre
       if (drag.phase === 'candidate') {
-        const holdMs = performance.now() - drag.startTime;
+        const holdMs = now - drag.startTime;
         const ratio = totalDY / Math.max(totalDX, 0.0005);
         const angleDeg = Math.round((Math.atan2(totalDY, totalDX) * 180) / Math.PI);
 
@@ -318,8 +366,10 @@ export function TrackpadSimulator({
 
       if (drag.phase === 'engaged') {
         const signed = zoneCfg.invertDirection ? -deltaY : deltaY;
-        const percentDelta = signed * 115 * zoneCfg.sensitivity;
-        if (Math.abs(percentDelta) > 0.05) {
+        const speedPerSec = Math.abs(deltaY) / dtSec;
+        const curvedDelta = applyAccelerationCurve(signed, speedPerSec, smart.accelerationCurve);
+        const percentDelta = curvedDelta * 115 * zoneCfg.sensitivity;
+        if (Math.abs(percentDelta) > 0.03) {
           onEdgeSwipe(drag.zone, percentDelta, coords.nx * 100, coords.ny * 100);
         }
       }
@@ -330,16 +380,26 @@ export function TrackpadSimulator({
     const drag = dragRef.current;
     const coords = getNormalizedCoords(e);
 
-    if (drag && config.enabled) {
-      if (drag.zone === 'topTrigger' && drag.phase !== 'rejected') {
-        const durationMs = performance.now() - drag.startTime;
-        const travel = coords
-          ? Math.hypot(coords.nx - drag.startX, coords.ny - drag.startY)
-          : 0;
-        const minTap = smart.enabled ? smart.minTapMs : 0;
-        const maxTap = smart.enabled ? smart.maxTapMs : 450;
+    if (drag && config.enabled && drag.phase !== 'rejected') {
+      const durationMs = performance.now() - drag.startTime;
+      const travel = coords
+        ? Math.hypot(coords.nx - drag.startX, coords.ny - drag.startY)
+        : 0;
+      const minTap = smart.enabled ? smart.minTapMs : 0;
+      const maxTap = smart.enabled ? smart.maxTapMs : 450;
 
-        if (durationMs < minTap) {
+      if (drag.zone === 'topTrigger') {
+        const isForce =
+          config.topSecondaryEnabled &&
+          (touchKind === 'forceClick' || drag.shiftForce || (durationMs >= 420 && travel < 0.055));
+
+        if (isForce && coords) {
+          onTriggerSlot('topSecondaryAction', coords.nx * 100, coords.ny * 100);
+          setDetection({
+            phase: 'engaged',
+            reason: `Force Click · ${secondarySummary.title}`,
+          });
+        } else if (durationMs < minTap) {
           setDetection({
             phase: 'rejected',
             reason: `Verworfen: zu kurz (${Math.round(durationMs)} ms)`,
@@ -352,8 +412,27 @@ export function TrackpadSimulator({
         } else if (travel >= 0.05) {
           setDetection({phase: 'rejected', reason: 'Verworfen: zu viel Bewegung beim Tippen'});
         } else if (coords) {
-          onTriggerTopAction(coords.nx * 100, coords.ny * 100);
+          onTriggerSlot('topTrigger', coords.nx * 100, coords.ny * 100);
           setDetection({phase: 'engaged', reason: `Ausgelöst · ${actionSummary.title}`});
+        }
+      } else if (drag.zone === 'topLeftCorner' || drag.zone === 'topRightCorner') {
+        const cornerCfg = drag.zone === 'topLeftCorner' ? topLeftCorner : topRightCorner;
+        const summary = drag.zone === 'topLeftCorner' ? leftCornerSummary : rightCornerSummary;
+        if (durationMs < minTap) {
+          setDetection({
+            phase: 'rejected',
+            reason: `Verworfen: zu kurz (${Math.round(durationMs)} ms)`,
+          });
+        } else if (durationMs > maxTap && cornerCfg.triggerMode === 'tap') {
+          setDetection({
+            phase: 'rejected',
+            reason: `Verworfen: Finger lag zu lange auf (${Math.round(durationMs)} ms)`,
+          });
+        } else if (travel >= 0.055) {
+          setDetection({phase: 'rejected', reason: 'Verworfen: zu viel Bewegung in der Ecke'});
+        } else if (coords) {
+          onTriggerSlot(drag.zone, coords.nx * 100, coords.ny * 100);
+          setDetection({phase: 'engaged', reason: `Ausgelöst · ${summary.title}`});
         }
       } else if (drag.phase === 'candidate') {
         setDetection({phase: 'rejected', reason: 'Verworfen: zu kurze Randberührung'});
@@ -388,9 +467,10 @@ export function TrackpadSimulator({
 
   const testModes: {id: SimulatedTouchKind; label: string}[] = [
     {id: 'finger', label: 'Finger'},
+    {id: 'forceClick', label: 'Force Click'},
     {id: 'palm', label: 'Handballen'},
     {id: 'twoFinger', label: '2 Finger'},
-    {id: 'typing', label: 'Beim Tippen'},
+    {id: 'typing', label: 'Tippen'},
   ];
 
   return (
@@ -418,8 +498,8 @@ export function TrackpadSimulator({
                 <p className="font-display text-[14px] sm:text-[15px] font-semibold tracking-tight text-[var(--text-primary)]/75">
                   Force-Touch-Trackpad testen
                 </p>
-                <p className="mt-1 max-w-[320px] text-[12px] text-[var(--text-muted)]">
-                  Ziehe am Rand nach oben/unten oder teste unten Fehleingaben wie Handballen &amp; Cursor-Drift.
+                <p className="mt-1 max-w-[340px] text-[12px] text-[var(--text-muted)]">
+                  Ziehe langsam oder zügig am Rand, tippe in die oberen Ecken oder halte oben für Force Click (auch mit Shift).
                 </p>
               </>
             ) : (
@@ -438,7 +518,7 @@ export function TrackpadSimulator({
           <div
             aria-hidden="true"
             style={{width: `${leftZone.edgeWidthPercent}%`}}
-            className={`pointer-events-none absolute inset-y-[6%] left-0 rounded-r-xl transition-all duration-150 flex flex-col items-center justify-center ${
+            className={`pointer-events-none absolute bottom-[6%] top-[19%] left-0 rounded-r-xl transition-all duration-150 flex flex-col items-center justify-center ${
               !leftZone.enabled || leftZone.role === 'none' || !config.enabled
                 ? 'opacity-0'
                 : activeZone === 'leftEdge'
@@ -473,7 +553,7 @@ export function TrackpadSimulator({
           <div
             aria-hidden="true"
             style={{width: `${rightZone.edgeWidthPercent}%`}}
-            className={`pointer-events-none absolute inset-y-[6%] right-0 rounded-l-xl transition-all duration-150 flex flex-col items-center justify-center ${
+            className={`pointer-events-none absolute bottom-[6%] top-[19%] right-0 rounded-l-xl transition-all duration-150 flex flex-col items-center justify-center ${
               !rightZone.enabled || rightZone.role === 'none' || !config.enabled
                 ? 'opacity-0'
                 : activeZone === 'rightEdge'
@@ -504,6 +584,50 @@ export function TrackpadSimulator({
             </span>
           </div>
 
+          {/* Obere Ecke links */}
+          <div
+            aria-hidden="true"
+            style={{
+              width: `${topLeftCorner.edgeWidthPercent}%`,
+              height: `${topLeftCorner.zoneHeightPercent}%`,
+            }}
+            className={`pointer-events-none absolute top-0 left-0 rounded-br-xl transition-all duration-150 flex items-center justify-center px-1 ${
+              !topLeftCorner.enabled || !config.enabled
+                ? 'opacity-0'
+                : activeZone === 'topLeftCorner'
+                  ? 'bg-[var(--accent)]/22 ring-1 ring-inset ring-[var(--accent)]/55 opacity-100'
+                  : hoverZone === 'topLeftCorner' || selectedZone === 'topLeftCorner'
+                    ? 'bg-[var(--accent)]/12 ring-1 ring-inset ring-[var(--accent)]/35 opacity-100'
+                    : showGuides
+                      ? 'bg-[var(--accent)]/[0.06] opacity-100'
+                      : 'opacity-0'
+            }`}
+          >
+            <CornerUpLeft className="h-3.5 w-3.5 text-[var(--accent)]" />
+          </div>
+
+          {/* Obere Ecke rechts */}
+          <div
+            aria-hidden="true"
+            style={{
+              width: `${topRightCorner.edgeWidthPercent}%`,
+              height: `${topRightCorner.zoneHeightPercent}%`,
+            }}
+            className={`pointer-events-none absolute top-0 right-0 rounded-bl-xl transition-all duration-150 flex items-center justify-center px-1 ${
+              !topRightCorner.enabled || !config.enabled
+                ? 'opacity-0'
+                : activeZone === 'topRightCorner'
+                  ? 'bg-[var(--accent)]/22 ring-1 ring-inset ring-[var(--accent)]/55 opacity-100'
+                  : hoverZone === 'topRightCorner' || selectedZone === 'topRightCorner'
+                    ? 'bg-[var(--accent)]/12 ring-1 ring-inset ring-[var(--accent)]/35 opacity-100'
+                    : showGuides
+                      ? 'bg-[var(--accent)]/[0.06] opacity-100'
+                      : 'opacity-0'
+            }`}
+          >
+            <CornerUpRight className="h-3.5 w-3.5 text-[var(--accent)]" />
+          </div>
+
           {/* Obere Trigger-Zone */}
           <div
             aria-hidden="true"
@@ -526,11 +650,13 @@ export function TrackpadSimulator({
           >
             <Zap className="h-3 w-3 shrink-0 text-[var(--text-primary)]/75" />
             <span className="truncate text-[10px] font-medium text-[var(--text-primary)]/80">
-              {actionSummary.title}
+              {touchKind === 'forceClick' && config.topSecondaryEnabled
+                ? `Force: ${secondarySummary.title}`
+                : actionSummary.title}
             </span>
           </div>
 
-          {/* Simulierter Kontaktpunkt (größer bei Handballen, doppelt bei 2 Finger) */}
+          {/* Simulierter Kontaktpunkt */}
           {cursor && (
             <>
               <span
@@ -539,11 +665,13 @@ export function TrackpadSimulator({
                 className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/80 transition-transform duration-75 ${
                   touchKind === 'palm'
                     ? 'h-14 w-10 rotate-12 bg-amber-500/35'
-                    : activeZone && detection.phase === 'engaged'
-                      ? 'h-4 w-4 bg-[var(--accent)]/65 shadow-sm'
-                      : activeZone && detection.phase === 'rejected'
-                        ? 'h-4 w-4 bg-[var(--amber-accent)]/65'
-                        : 'h-3.5 w-3.5 bg-slate-900/25 dark:bg-white/35'
+                    : touchKind === 'forceClick'
+                      ? 'h-5 w-5 bg-[var(--accent)]/75 ring-4 ring-[var(--accent)]/25'
+                      : activeZone && detection.phase === 'engaged'
+                        ? 'h-4 w-4 bg-[var(--accent)]/65 shadow-sm'
+                        : activeZone && detection.phase === 'rejected'
+                          ? 'h-4 w-4 bg-[var(--amber-accent)]/65'
+                          : 'h-3.5 w-3.5 bg-slate-900/25 dark:bg-white/35'
                 }`}
               />
               {touchKind === 'twoFinger' && (
@@ -568,43 +696,28 @@ export function TrackpadSimulator({
         </div>
       </div>
 
-      {/* Ruhige Live-Diagnose & Test-Kontakt-Wahl */}
-      <div className="flex flex-col gap-2.5 px-1 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px]">
+      {/* Ruhige Live-Diagnose, Kalibrierung & Test-Kontakt-Wahl */}
+      <div className="flex flex-col gap-2.5 px-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
           <span className={statusColorClass}>{detection.reason}</span>
-          <span aria-hidden="true" className="text-[var(--border-strong)]">·</span>
+
           <button
             type="button"
-            onClick={() => onSelectZone('leftEdge')}
-            className={`transition-colors whitespace-nowrap ${
-              selectedZone === 'leftEdge'
-                ? 'font-semibold text-[var(--text-primary)] underline underline-offset-4'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
+            onClick={onOpenCalibration}
+            className="inline-flex items-center gap-1.5 font-medium text-[var(--accent)] hover:underline underline-offset-4 whitespace-nowrap"
           >
-            Links: {EDGE_ROLE_META[leftZone.role]?.shortLabel ?? 'Aus'}
-          </button>
-          <span aria-hidden="true" className="text-[var(--border-strong)]">·</span>
-          <button
-            type="button"
-            onClick={() => onSelectZone('rightEdge')}
-            className={`transition-colors whitespace-nowrap ${
-              selectedZone === 'rightEdge'
-                ? 'font-semibold text-[var(--text-primary)] underline underline-offset-4'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            Rechts: {EDGE_ROLE_META[rightZone.role]?.shortLabel ?? 'Aus'}
+            <Crosshair className="h-3.5 w-3.5" />
+            Kalibrieren
           </button>
         </div>
 
-        <div className="flex items-center gap-1 rounded-lg bg-black/[0.04] p-0.5 dark:bg-white/[0.05] self-start sm:self-auto">
+        <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-black/[0.04] p-0.5 dark:bg-white/[0.05] self-start">
           {testModes.map((mode) => (
             <button
               key={mode.id}
               type="button"
               onClick={() => setTouchKind(mode.id)}
-              className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                 touchKind === mode.id
                   ? 'bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-sm'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'

@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {FolderArchive} from 'lucide-react';
+import {CalibrationWizard} from './components/CalibrationWizard';
 import {ConfiguratorPanel, type ConfigTab} from './components/ConfiguratorPanel';
 import {MacMenuBarStage} from './components/MacMenuBarStage';
 import {SwiftExportPanel} from './components/SwiftExportPanel';
@@ -10,6 +11,9 @@ import {
   formatActionSummary,
   type ActionLogEntry,
   type OverlayPayload,
+  type TrackpadActionConfig,
+  type TriggerSlotId,
+  type WindowSnapMode,
   type ZoneId,
 } from './types/config';
 import {downloadSwiftProjectZip} from './utils/exportZip';
@@ -21,15 +25,30 @@ function timeNow(): string {
   ).padStart(2, '0')}`;
 }
 
+function slotLabel(slot: TriggerSlotId): string {
+  switch (slot) {
+    case 'topTrigger':
+      return 'Obere Zone';
+    case 'topSecondaryAction':
+      return 'Obere Zone (Force)';
+    case 'topLeftCorner':
+      return 'Ecke oben links';
+    case 'topRightCorner':
+      return 'Ecke oben rechts';
+  }
+}
+
 export default function App() {
   const {
     config,
     setEnabled,
     setAppearance,
     updateZone,
-    setTopAction,
+    setSlotAction,
+    setTopSecondaryEnabled,
     updateSmartDetection,
     applySmartPreset,
+    applyCalibrationResult,
     updateOverlay,
     updateHaptics,
     updateSystem,
@@ -63,6 +82,8 @@ export default function App() {
   const [selectedZone, setSelectedZone] = useState<ZoneId>('rightEdge');
   const [activeTab, setActiveTab] = useState<ConfigTab>('zones');
   const [popoverOpen, setPopoverOpen] = useState(false);
+  const [calibrationOpen, setCalibrationOpen] = useState(false);
+  const [snappedWindow, setSnappedWindow] = useState<WindowSnapMode | null>(null);
 
   const [overlayPayload, setOverlayPayload] = useState<OverlayPayload | null>(null);
   const [overlayVisible, setOverlayVisible] = useState(false);
@@ -71,6 +92,7 @@ export default function App() {
   const [exportingHeader, setExportingHeader] = useState(false);
 
   const dismissTimerRef = useRef<number | null>(null);
+  const snapTimerRef = useRef<number | null>(null);
   const pulseCounterRef = useRef(0);
   const skipAccumulatorRef = useRef(0);
   const lastDetentRef = useRef<{volume: number; brightness: number; zoom: number}>({
@@ -83,6 +105,10 @@ export default function App() {
 
   const showOverlay = useCallback(
     (payload: OverlayPayload) => {
+      if (config.overlay.displayMode === 'hidden') {
+        setOverlayVisible(false);
+        return;
+      }
       setOverlayPayload(payload);
       setOverlayVisible(true);
       if (dismissTimerRef.current) {
@@ -92,25 +118,35 @@ export default function App() {
         setOverlayVisible(false);
       }, config.overlay.durationMs);
     },
-    [config.overlay.durationMs]
+    [config.overlay.displayMode, config.overlay.durationMs]
   );
+
+  useEffect(() => {
+    if (config.overlay.displayMode === 'hidden') {
+      setOverlayVisible(false);
+    }
+  }, [config.overlay.displayMode]);
 
   useEffect(() => {
     return () => {
       if (dismissTimerRef.current) {
         window.clearTimeout(dismissTimerRef.current);
       }
+      if (snapTimerRef.current) {
+        window.clearTimeout(snapTimerRef.current);
+      }
     };
   }, []);
 
   const fireHapticPulse = useCallback(
-    (x: number, y: number) => {
+    (x: number, y: number, strong = false) => {
       if (!config.haptics.enabled) return;
       pulseCounterRef.current += 1;
       setHapticPulse({id: pulseCounterRef.current, x, y});
 
-      const ms =
-        config.haptics.intensity === 'light'
+      const ms = strong
+        ? 28
+        : config.haptics.intensity === 'light'
           ? 8
           : config.haptics.intensity === 'medium'
             ? 14
@@ -207,10 +243,28 @@ export default function App() {
     [appendLog, config.haptics.stepIntervalPercent, config.zones, fireHapticPulse, showOverlay]
   );
 
-  const handleTriggerTopAction = useCallback(
-    (contactX = 50, contactY = 8) => {
-      const info = formatActionSummary(config.topAction);
-      fireHapticPulse(contactX, contactY);
+  const handleTriggerSlot = useCallback(
+    (slot: TriggerSlotId, contactX = 50, contactY = 8) => {
+      const action: TrackpadActionConfig =
+        slot === 'topTrigger'
+          ? config.topAction
+          : slot === 'topSecondaryAction'
+            ? config.topSecondaryAction
+            : slot === 'topLeftCorner'
+              ? config.topLeftAction
+              : config.topRightAction;
+
+      const info = formatActionSummary(action);
+      fireHapticPulse(contactX, contactY, slot === 'topSecondaryAction');
+
+      if (action.type === 'windowSnap') {
+        setSnappedWindow(action.mode);
+        if (snapTimerRef.current) window.clearTimeout(snapTimerRef.current);
+        snapTimerRef.current = window.setTimeout(() => {
+          setSnappedWindow(null);
+        }, 3200);
+      }
+
       showOverlay({
         kind: 'action',
         label: info.title,
@@ -218,14 +272,23 @@ export default function App() {
         iconKey: info.iconKey,
         timestamp: Date.now(),
       });
-      appendLog('Obere Zone', info.title);
+      appendLog(slotLabel(slot), info.title);
     },
-    [appendLog, config.topAction, fireHapticPulse, showOverlay]
+    [
+      appendLog,
+      config.topAction,
+      config.topLeftAction,
+      config.topRightAction,
+      config.topSecondaryAction,
+      fireHapticPulse,
+      showOverlay,
+    ]
   );
 
   const handlePreviewOverlay = useCallback(
-    (kind: 'volume' | 'brightness' | 'action') => {
+    (kind: 'volume' | 'brightness' | 'action', slot?: TriggerSlotId) => {
       if (kind === 'volume') {
+        fireHapticPulse(92, 50);
         showOverlay({
           kind: 'volume',
           label: 'Lautstärke',
@@ -234,6 +297,7 @@ export default function App() {
           timestamp: Date.now(),
         });
       } else if (kind === 'brightness') {
+        fireHapticPulse(8, 50);
         showOverlay({
           kind: 'brightness',
           label: 'Helligkeit',
@@ -242,10 +306,10 @@ export default function App() {
           timestamp: Date.now(),
         });
       } else {
-        handleTriggerTopAction();
+        handleTriggerSlot(slot ?? 'topTrigger');
       }
     },
-    [brightness, handleTriggerTopAction, showOverlay, volume]
+    [brightness, fireHapticPulse, handleTriggerSlot, showOverlay, volume]
   );
 
   const scrollToSection = (id: string, tab?: ConfigTab) => {
@@ -320,10 +384,10 @@ export default function App() {
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div className="max-w-2xl">
               <h1 className="font-display text-[clamp(1.75rem,3vw,2.5rem)] font-semibold leading-[1.12] tracking-tight text-[var(--text-primary)] [text-wrap:balance]">
-                Trackpad-Ränder frei belegen, Zufallskontakte automatisch filtern
+                Trackpad-Ränder, Ecken &amp; Force Click frei steuern
               </h1>
               <p className="mt-2.5 text-[14px] sm:text-[15px] leading-relaxed text-[var(--text-secondary)]">
-                Weise jedem Rand genau die Funktion zu, die du willst, und teste die 7-stufige Erkennung gegen Handballen, Tippen, 2-Finger-Gesten und Cursor-Drift — direkt vor dem Export auf dein MacBook Air M5.
+                Belege Ränder, obere Ecken und Force Click individuell, kalibriere deinen Greifbereich per Assistent und steuere Fenster oder Medien mit adaptiver Geschwindigkeitskurve — direkt vor dem Export auf dein MacBook Air M5.
               </p>
             </div>
             <p className="text-[12px] text-[var(--text-muted)] whitespace-nowrap">
@@ -349,8 +413,9 @@ export default function App() {
                 }}
                 onToggleZone={(id, next) => updateZone(id, {enabled: next})}
                 onOpenSettingsSection={() => scrollToSection('konfigurator', 'zones')}
-                onTestTopAction={() => handleTriggerTopAction()}
+                onTestTopAction={() => handleTriggerSlot('topTrigger')}
                 recentLogs={recentLogs}
+                snappedWindow={snappedWindow}
               />
 
               <TrackpadSimulator
@@ -361,7 +426,8 @@ export default function App() {
                 brightness={brightness}
                 zoomLevel={zoomLevel}
                 onEdgeSwipe={handleEdgeSwipe}
-                onTriggerTopAction={handleTriggerTopAction}
+                onTriggerSlot={handleTriggerSlot}
+                onOpenCalibration={() => setCalibrationOpen(true)}
                 hapticPulse={hapticPulse}
               />
             </div>
@@ -374,7 +440,8 @@ export default function App() {
                 selectedZone={selectedZone}
                 onSelectZone={setSelectedZone}
                 onUpdateZone={updateZone}
-                onSetTopAction={setTopAction}
+                onSetSlotAction={setSlotAction}
+                onSetTopSecondaryEnabled={setTopSecondaryEnabled}
                 onUpdateSmartDetection={updateSmartDetection}
                 onApplySmartPreset={applySmartPreset}
                 onUpdateOverlay={updateOverlay}
@@ -384,6 +451,7 @@ export default function App() {
                 onResetConfig={resetConfig}
                 onImportJson={importConfigJson}
                 onPreviewOverlay={handlePreviewOverlay}
+                onOpenCalibration={() => setCalibrationOpen(true)}
               />
             </div>
           </div>
@@ -398,6 +466,16 @@ export default function App() {
           <span>Alle Einstellungen bleiben lokal in deinem Browser gespeichert</span>
         </div>
       </footer>
+
+      <CalibrationWizard
+        open={calibrationOpen}
+        config={config}
+        onClose={() => setCalibrationOpen(false)}
+        onApply={(result) => {
+          applyCalibrationResult(result);
+          appendLog('Kalibrierung', `Ränder ${result.leftWidth}% / ${result.rightWidth}% · ${result.minHoldMs} ms`);
+        }}
+      />
     </div>
   );
 }

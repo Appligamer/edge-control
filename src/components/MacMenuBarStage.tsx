@@ -7,11 +7,13 @@ import {
   Wifi,
 } from 'lucide-react';
 import {
+  ACCELERATION_META,
   EDGE_ROLE_META,
   formatActionSummary,
   type ActionLogEntry,
   type EdgeControlConfig,
   type OverlayPayload,
+  type WindowSnapMode,
   type ZoneId,
 } from '../types/config';
 import {GlassOverlayHud} from './GlassOverlayHud';
@@ -35,6 +37,7 @@ interface MacMenuBarStageProps {
   onOpenSettingsSection: () => void;
   onTestTopAction: () => void;
   recentLogs: ActionLogEntry[];
+  snappedWindow: WindowSnapMode | null;
 }
 
 function formatMacClock(date: Date): string {
@@ -60,6 +63,7 @@ export function MacMenuBarStage({
   onOpenSettingsSection,
   onTestTopAction,
   recentLogs,
+  snappedWindow,
 }: MacMenuBarStageProps) {
   const [clock, setClock] = useState(() => formatMacClock(new Date()));
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -82,8 +86,22 @@ export function MacMenuBarStage({
 
   const brightnessFactor = 0.42 + (brightness / 100) * 0.58;
   const topActionSummary = formatActionSummary(config.topAction);
+  const leftCornerSummary = formatActionSummary(config.topLeftAction);
+  const rightCornerSummary = formatActionSummary(config.topRightAction);
   const leftMeta = EDGE_ROLE_META[config.zones.leftEdge.role] ?? EDGE_ROLE_META.brightness;
   const rightMeta = EDGE_ROLE_META[config.zones.rightEdge.role] ?? EDGE_ROLE_META.volume;
+  const curveMeta = ACCELERATION_META[config.smartDetection.accelerationCurve] ?? ACCELERATION_META.adaptive;
+
+  const windowRectClass =
+    snappedWindow === 'leftHalf'
+      ? 'left-3 top-11 bottom-3 right-[50.8%]'
+      : snappedWindow === 'rightHalf'
+        ? 'left-[50.8%] top-11 bottom-3 right-3'
+        : snappedWindow === 'maximize'
+          ? 'left-3 top-11 bottom-3 right-3'
+          : snappedWindow === 'center'
+            ? 'left-[18%] right-[18%] top-[19%] bottom-[14%]'
+            : 'left-[22%] right-[22%] top-[22%] bottom-[17%]';
 
   return (
     <div className="relative w-full overflow-hidden rounded-[22px] border border-[var(--border-hairline)] shadow-[0_18px_48px_-24px_rgba(15,23,42,0.22)]">
@@ -106,6 +124,33 @@ export function MacMenuBarStage({
           aria-hidden="true"
           className="pointer-events-none absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-black/18 to-transparent dark:from-black/45"
         />
+
+        {/* Simuliertes App-Fenster für die Live-Vorschau von Window-Snapping */}
+        {snappedWindow && (
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute z-10 flex flex-col overflow-hidden rounded-xl border border-white/55 bg-white/58 shadow-lg backdrop-blur-xl transition-all duration-300 ease-out dark:border-white/15 dark:bg-[#161a24]/68 ${windowRectClass}`}
+          >
+            <div className="flex h-6 items-center gap-1.5 border-b border-black/[0.06] px-2.5 dark:border-white/[0.08]">
+              <span className="h-2 w-2 rounded-full bg-black/20 dark:bg-white/25" />
+              <span className="h-2 w-2 rounded-full bg-black/20 dark:bg-white/25" />
+              <span className="h-2 w-2 rounded-full bg-black/20 dark:bg-white/25" />
+              <span className="ml-2 text-[10px] font-medium text-slate-700 dark:text-white/75">
+                {snappedWindow === 'leftHalf'
+                  ? 'Linke Hälfte'
+                  : snappedWindow === 'rightHalf'
+                    ? 'Rechte Hälfte'
+                    : snappedWindow === 'maximize'
+                      ? 'Maximiert'
+                      : 'Zentriert'}
+              </span>
+            </div>
+            <div className="flex-1 p-3">
+              <div className="h-2 w-1/3 rounded bg-black/10 dark:bg-white/15" />
+              <div className="mt-2 h-2 w-2/3 rounded bg-black/[0.06] dark:bg-white/[0.08]" />
+            </div>
+          </div>
+        )}
 
         <div className="pointer-events-none absolute bottom-4 left-5 hidden sm:flex items-center gap-2 text-[12px] text-slate-900/75 dark:text-white/75">
           <span>Lautstärke</span>
@@ -172,11 +217,11 @@ export function MacMenuBarStage({
               <div>
                 <p className="text-[13px] font-semibold leading-tight">EdgeControl</p>
                 <p className="text-[11px] text-[var(--text-muted)]">
-                  {config.enabled
-                    ? config.smartDetection.enabled
-                      ? 'Aktiv · Smarte Erkennung an'
-                      : 'Hintergrund-Modus aktiv'
-                    : 'Erkennung vorübergehend pausiert'}
+                  {!config.enabled
+                    ? 'Erkennung vorübergehend pausiert'
+                    : config.overlay.displayMode === 'hidden'
+                      ? 'Overlay unsichtbar · nur Haptik'
+                      : `Aktiv · ${curveMeta.label}`}
                 </p>
               </div>
               <MacSwitch
@@ -229,6 +274,36 @@ export function MacMenuBarStage({
                   disabled={!config.enabled}
                   onChange={(next) => onToggleZone('topTrigger', next)}
                   label="Obere Trigger-Zone umschalten"
+                />
+              </div>
+
+              <div className="flex items-center justify-between">
+                <div className="min-w-0 pr-2">
+                  <p className="text-[12px] font-medium truncate">Ecke oben links</p>
+                  <p className="text-[11px] text-[var(--text-muted)] truncate">
+                    {leftCornerSummary.title}
+                  </p>
+                </div>
+                <MacSwitch
+                  checked={config.zones.topLeftCorner.enabled}
+                  disabled={!config.enabled}
+                  onChange={(next) => onToggleZone('topLeftCorner', next)}
+                  label="Linke obere Ecke umschalten"
+                />
+              </div>
+
+              <div className="flex items-center justify-between">
+                <div className="min-w-0 pr-2">
+                  <p className="text-[12px] font-medium truncate">Ecke oben rechts</p>
+                  <p className="text-[11px] text-[var(--text-muted)] truncate">
+                    {rightCornerSummary.title}
+                  </p>
+                </div>
+                <MacSwitch
+                  checked={config.zones.topRightCorner.enabled}
+                  disabled={!config.enabled}
+                  onChange={(next) => onToggleZone('topRightCorner', next)}
+                  label="Rechte obere Ecke umschalten"
                 />
               </div>
             </div>

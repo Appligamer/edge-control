@@ -1,6 +1,17 @@
 export type AppearanceMode = 'system' | 'light' | 'dark';
 
-export type ZoneId = 'leftEdge' | 'rightEdge' | 'topTrigger';
+export type ZoneId =
+  | 'leftEdge'
+  | 'rightEdge'
+  | 'topTrigger'
+  | 'topLeftCorner'
+  | 'topRightCorner';
+
+export type TriggerSlotId =
+  | 'topTrigger'
+  | 'topSecondaryAction'
+  | 'topLeftCorner'
+  | 'topRightCorner';
 
 export type TriggerMode = 'swipe' | 'tap' | 'click';
 
@@ -10,15 +21,26 @@ export type MediaCommand = 'playPause' | 'nextTrack' | 'previousTrack' | 'mute';
 
 export type ScreenshotMode = 'selection' | 'fullScreen' | 'recording';
 
+export type WindowSnapMode = 'leftHalf' | 'rightHalf' | 'maximize' | 'center';
+
 export type HapticIntensity = 'light' | 'medium' | 'strong';
 
 export type OverlayPosition = 'bottomCenter' | 'center' | 'topRight' | 'sideEdges';
 
-export type TrackpadActionType = 'media' | 'shortcut' | 'hotkey' | 'screenshot';
+export type OverlayDisplayMode = 'glass' | 'hidden';
+
+export type AccelerationCurve = 'linear' | 'precision' | 'adaptive';
+
+export type TrackpadActionType =
+  | 'media'
+  | 'shortcut'
+  | 'hotkey'
+  | 'screenshot'
+  | 'windowSnap';
 
 export type SmartPreset = 'strict' | 'balanced' | 'responsive' | 'custom';
 
-export type SimulatedTouchKind = 'finger' | 'palm' | 'twoFinger' | 'typing';
+export type SimulatedTouchKind = 'finger' | 'forceClick' | 'palm' | 'twoFinger' | 'typing';
 
 export type DetectionPhase = 'idle' | 'candidate' | 'engaged' | 'rejected';
 
@@ -59,23 +81,29 @@ export interface ScreenshotActionConfig {
   copyToClipboard: boolean;
 }
 
+export interface WindowSnapActionConfig {
+  type: 'windowSnap';
+  mode: WindowSnapMode;
+}
+
 export type TrackpadActionConfig =
   | MediaActionConfig
   | ShortcutActionConfig
   | HotkeyActionConfig
-  | ScreenshotActionConfig;
+  | ScreenshotActionConfig
+  | WindowSnapActionConfig;
 
 export interface GestureZoneDefinition {
   id: ZoneId;
   label: string;
   roleDescription: string;
-  /** Frei wählbare Funktion für die linke oder rechte Randzone */
+  /** Frei wählbare Funktion für linke oder rechte Randzone */
   role: EdgeRole;
   enabled: boolean;
   triggerMode: TriggerMode;
-  /** Breite der linken/rechten Randzone in Prozent der Trackpad-Breite */
+  /** Breite der linken/rechten Randzone oder Ecke in Prozent der Trackpad-Breite */
   edgeWidthPercent: number;
-  /** Höhe der oberen Trigger-Zone in Prozent der Trackpad-Höhe */
+  /** Höhe der oberen Trigger-Zone oder Ecke in Prozent der Trackpad-Höhe */
   zoneHeightPercent: number;
   /** Horizontale Breite der oberen Trigger-Zone (zentriert) in Prozent */
   horizontalSpanPercent: number;
@@ -89,6 +117,8 @@ export interface GestureZoneDefinition {
 export interface SmartDetectionSettings {
   enabled: boolean;
   preset: SmartPreset;
+  /** Geschwindigkeitskurve: langsam fein, schnell grob */
+  accelerationCurve: AccelerationCurve;
   /** Mindest-Haltezeit bevor eine Randberührung als bewusste Geste zählt (ms) */
   minHoldMs: number;
   /** Verhältnis |dy| / |dx| für vertikale Richtungs-Sperre (1.0 = 45°, 1.8 = ca. 61°) */
@@ -109,9 +139,12 @@ export interface SmartDetectionSettings {
   minTapMs: number;
   /** Maximaldauer eines bewussten Taps oben (ms) */
   maxTapMs: number;
+  /** Force-Click-Schwelle (zTotal) für Sekundär-Aktion */
+  forceThreshold: number;
 }
 
 export interface OverlaySettings {
+  displayMode: OverlayDisplayMode;
   position: OverlayPosition;
   durationMs: number;
   showPercent: boolean;
@@ -136,6 +169,10 @@ export interface EdgeControlConfig {
   appearance: AppearanceMode;
   zones: Record<ZoneId, GestureZoneDefinition>;
   topAction: TrackpadActionConfig;
+  topSecondaryEnabled: boolean;
+  topSecondaryAction: TrackpadActionConfig;
+  topLeftAction: TrackpadActionConfig;
+  topRightAction: TrackpadActionConfig;
   smartDetection: SmartDetectionSettings;
   overlay: OverlaySettings;
   haptics: HapticSettings;
@@ -158,7 +195,8 @@ export interface OverlayPayload {
     | 'previousTrack'
     | 'shortcut'
     | 'hotkey'
-    | 'screenshot';
+    | 'screenshot'
+    | 'windowSnap';
   timestamp: number;
 }
 
@@ -200,9 +238,31 @@ export const EDGE_ROLE_META: Record<
   },
 };
 
+export const ACCELERATION_META: Record<
+  AccelerationCurve,
+  {label: string; description: string}
+> = {
+  linear: {
+    label: 'Linear',
+    description: 'Gleichbleibendes Tempo unabhängig von der Wischgeschwindigkeit.',
+  },
+  precision: {
+    label: 'Feinfühlig',
+    description: 'Sehr sanfte Schritte für exaktes Einpegeln auf kleinstem Raum.',
+  },
+  adaptive: {
+    label: 'Adaptiv',
+    description: 'Langsam wischen regelt fein, ein schneller Schwung deckt den ganzen Bereich ab.',
+  },
+};
+
 export const SMART_PRESETS: Record<
   Exclude<SmartPreset, 'custom'>,
-  {label: string; description: string; values: Omit<SmartDetectionSettings, 'enabled' | 'preset'>}
+  {
+    label: string;
+    description: string;
+    values: Omit<SmartDetectionSettings, 'enabled' | 'preset' | 'accelerationCurve'>;
+  }
 > = {
   strict: {
     label: 'Streng',
@@ -218,6 +278,7 @@ export const SMART_PRESETS: Record<
       cursorDriftCancel: true,
       minTapMs: 45,
       maxTapMs: 240,
+      forceThreshold: 1.55,
     },
   },
   balanced: {
@@ -234,6 +295,7 @@ export const SMART_PRESETS: Record<
       cursorDriftCancel: true,
       minTapMs: 35,
       maxTapMs: 280,
+      forceThreshold: 1.35,
     },
   },
   responsive: {
@@ -250,12 +312,29 @@ export const SMART_PRESETS: Record<
       cursorDriftCancel: true,
       minTapMs: 20,
       maxTapMs: 340,
+      forceThreshold: 1.15,
     },
   },
 };
 
+export function applyAccelerationCurve(
+  rawDelta: number,
+  speedPerSec: number,
+  curve: AccelerationCurve
+): number {
+  if (curve === 'linear') return rawDelta;
+  if (curve === 'precision') {
+    const gain = 0.52 + Math.min(0.65, speedPerSec * 0.45);
+    return rawDelta * gain;
+  }
+  // Adaptive: langsam sehr fein (0.45x), schneller Wisch bis ~2.1x
+  const clampedSpeed = Math.max(0, Math.min(2.6, speedPerSec));
+  const gain = 0.45 + Math.pow(clampedSpeed, 1.35) * 0.58;
+  return rawDelta * Math.min(2.25, gain);
+}
+
 export const DEFAULT_CONFIG: EdgeControlConfig = {
-  schemaVersion: 2,
+  schemaVersion: 3,
   enabled: true,
   appearance: 'system',
   zones: {
@@ -301,17 +380,60 @@ export const DEFAULT_CONFIG: EdgeControlConfig = {
       deadzonePercent: 2,
       invertDirection: false,
     },
+    topLeftCorner: {
+      id: 'topLeftCorner',
+      label: 'Ecke oben links',
+      roleDescription: 'Schnell-Aktion',
+      role: 'none',
+      enabled: true,
+      triggerMode: 'tap',
+      edgeWidthPercent: 15,
+      zoneHeightPercent: 17,
+      horizontalSpanPercent: 15,
+      sensitivity: 1,
+      deadzonePercent: 2,
+      invertDirection: false,
+    },
+    topRightCorner: {
+      id: 'topRightCorner',
+      label: 'Ecke oben rechts',
+      roleDescription: 'Schnell-Aktion',
+      role: 'none',
+      enabled: true,
+      triggerMode: 'tap',
+      edgeWidthPercent: 15,
+      zoneHeightPercent: 17,
+      horizontalSpanPercent: 15,
+      sensitivity: 1,
+      deadzonePercent: 2,
+      invertDirection: false,
+    },
   },
   topAction: {
     type: 'media',
     command: 'playPause',
   },
+  topSecondaryEnabled: true,
+  topSecondaryAction: {
+    type: 'media',
+    command: 'mute',
+  },
+  topLeftAction: {
+    type: 'windowSnap',
+    mode: 'leftHalf',
+  },
+  topRightAction: {
+    type: 'windowSnap',
+    mode: 'rightHalf',
+  },
   smartDetection: {
     enabled: true,
     preset: 'balanced',
+    accelerationCurve: 'adaptive',
     ...SMART_PRESETS.balanced.values,
   },
   overlay: {
+    displayMode: 'glass',
     position: 'bottomCenter',
     durationMs: 1400,
     showPercent: true,
@@ -353,7 +475,7 @@ export function formatActionSummary(action: TrackpadActionConfig): {
         },
         mute: {title: 'Stummschalten', detail: 'Systemton umgeschaltet', iconKey: 'volumeMute'},
       };
-      return map[action.command];
+      return map[action.command] ?? map.playPause;
     }
     case 'shortcut': {
       if (action.mode === 'appleShortcut') {
@@ -400,8 +522,20 @@ export function formatActionSummary(action: TrackpadActionConfig): {
         },
       };
       return {
-        ...modes[action.mode],
+        ...(modes[action.mode] ?? modes.selection),
         iconKey: 'screenshot',
+      };
+    }
+    case 'windowSnap': {
+      const modes: Record<WindowSnapMode, {title: string; detail: string}> = {
+        leftHalf: {title: 'Fenster links', detail: 'Linke Bildschirmhälfte'},
+        rightHalf: {title: 'Fenster rechts', detail: 'Rechte Bildschirmhälfte'},
+        maximize: {title: 'Fenster ausfüllen', detail: 'Arbeitsbereich maximiert'},
+        center: {title: 'Fenster zentrieren', detail: 'Mittige Komfortgröße'},
+      };
+      return {
+        ...(modes[action.mode] ?? modes.leftHalf),
+        iconKey: 'windowSnap',
       };
     }
   }
