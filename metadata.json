@@ -1,0 +1,6 @@
+{
+  "name": "EdgeControl",
+  "description": "Modulare, ressourcenschonende Trackpad-Steuerung für MacBook Air M5 mit Live-Simulator, macOS-Milchglas-Overlay und nativem Swift-Projekt-Export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
