@@ -7,10 +7,13 @@ import {
   type EdgeControlConfig,
   type EdgeRole,
   type GestureZoneDefinition,
+  type MediaCommand,
+  type ScreenshotMode,
   type SmartDetectionSettings,
   type SmartPreset,
   type TrackpadActionConfig,
   type TriggerSlotId,
+  type WindowSnapMode,
   type ZoneId,
 } from '../types/config';
 
@@ -39,19 +42,79 @@ function safeCurve(value: unknown, fallback: AccelerationCurve): AccelerationCur
     : fallback;
 }
 
-function safeNum(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+function safeNum(value: unknown, fallback: number, min?: number, max?: number): number {
+  const n = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  if (typeof min === 'number' && n < min) return min;
+  if (typeof max === 'number' && n > max) return max;
+  return n;
 }
 
+const VALID_APPEARANCES = ['system', 'light', 'dark'];
+const VALID_POSITIONS = ['bottomCenter', 'center', 'topRight', 'sideEdges'];
+const VALID_INTENSITIES = ['light', 'medium', 'strong'];
+const VALID_TRIGGER_MODES = ['swipe', 'tap', 'click'];
+
 function safeAction(value: unknown, fallback: TrackpadActionConfig): TrackpadActionConfig {
-  if (
-    value &&
-    typeof value === 'object' &&
-    'type' in value &&
-    typeof (value as {type?: unknown}).type === 'string' &&
-    VALID_ACTION_TYPES.includes((value as {type: string}).type)
-  ) {
-    return value as TrackpadActionConfig;
+  if (!value || typeof value !== 'object' || !('type' in value)) return fallback;
+  const raw = value as Record<string, unknown>;
+  const type = typeof raw.type === 'string' ? raw.type : '';
+  if (!VALID_ACTION_TYPES.includes(type)) return fallback;
+
+  if (type === 'media') {
+    const valid = ['playPause', 'nextTrack', 'previousTrack', 'mute'];
+    const command =
+      typeof raw.command === 'string' && valid.includes(raw.command)
+        ? (raw.command as MediaCommand)
+        : 'playPause';
+    return {type: 'media', command};
+  }
+  if (type === 'shortcut') {
+    return {
+      type: 'shortcut',
+      mode: raw.mode === 'shellScript' ? 'shellScript' : 'appleShortcut',
+      shortcutName: typeof raw.shortcutName === 'string' ? raw.shortcutName : 'Fokus starten',
+      scriptPath: typeof raw.scriptPath === 'string' ? raw.scriptPath : '~/Scripts/toggle.sh',
+    };
+  }
+  if (type === 'hotkey') {
+    const mods =
+      raw.modifiers && typeof raw.modifiers === 'object'
+        ? (raw.modifiers as Record<string, unknown>)
+        : {};
+    return {
+      type: 'hotkey',
+      keyLabel: typeof raw.keyLabel === 'string' && raw.keyLabel ? raw.keyLabel : 'Leertaste',
+      keyCode: safeNum(raw.keyCode, 49, 0, 127),
+      modifiers: {
+        command: Boolean(mods.command),
+        shift: Boolean(mods.shift),
+        option: Boolean(mods.option),
+        control: Boolean(mods.control),
+      },
+    };
+  }
+  if (type === 'screenshot') {
+    const valid = ['selection', 'fullScreen', 'recording'];
+    const mode =
+      typeof raw.mode === 'string' && valid.includes(raw.mode)
+        ? (raw.mode as ScreenshotMode)
+        : 'selection';
+    return {
+      type: 'screenshot',
+      mode,
+      copyToClipboard: typeof raw.copyToClipboard === 'boolean' ? raw.copyToClipboard : true,
+    };
+  }
+  if (type === 'windowSnap') {
+    const valid = ['leftHalf', 'rightHalf', 'maximize', 'center'];
+    const mode =
+      typeof raw.mode === 'string' && valid.includes(raw.mode)
+        ? (raw.mode as WindowSnapMode)
+        : 'leftHalf';
+    return {
+      type: 'windowSnap',
+      mode,
+    };
   }
   return fallback;
 }
@@ -74,15 +137,16 @@ function mergeWithDefaults(raw: Partial<EdgeControlConfig> | null): EdgeControlC
     ...(rawLeft && typeof rawLeft === 'object' ? rawLeft : {}),
     role: leftRole,
     roleDescription: EDGE_ROLE_META[leftRole].label,
-    edgeWidthPercent: safeNum(
-      rawLeft?.edgeWidthPercent,
-      DEFAULT_CONFIG.zones.leftEdge.edgeWidthPercent
-    ),
-    sensitivity: safeNum(rawLeft?.sensitivity, DEFAULT_CONFIG.zones.leftEdge.sensitivity),
-    deadzonePercent: safeNum(
-      rawLeft?.deadzonePercent,
-      DEFAULT_CONFIG.zones.leftEdge.deadzonePercent
-    ),
+    enabled:
+      leftRole === 'none'
+        ? false
+        : typeof rawLeft?.enabled === 'boolean'
+          ? rawLeft.enabled
+          : true,
+    edgeWidthPercent: safeNum(rawLeft?.edgeWidthPercent, DEFAULT_CONFIG.zones.leftEdge.edgeWidthPercent, 5, 22),
+    zoneHeightPercent: safeNum(rawLeft?.zoneHeightPercent, DEFAULT_CONFIG.zones.leftEdge.zoneHeightPercent, 40, 92),
+    sensitivity: safeNum(rawLeft?.sensitivity, DEFAULT_CONFIG.zones.leftEdge.sensitivity, 0.4, 2.4),
+    deadzonePercent: safeNum(rawLeft?.deadzonePercent, DEFAULT_CONFIG.zones.leftEdge.deadzonePercent, 0, 14),
   };
 
   const right: GestureZoneDefinition = {
@@ -90,96 +154,108 @@ function mergeWithDefaults(raw: Partial<EdgeControlConfig> | null): EdgeControlC
     ...(rawRight && typeof rawRight === 'object' ? rawRight : {}),
     role: rightRole,
     roleDescription: EDGE_ROLE_META[rightRole].label,
-    edgeWidthPercent: safeNum(
-      rawRight?.edgeWidthPercent,
-      DEFAULT_CONFIG.zones.rightEdge.edgeWidthPercent
-    ),
-    sensitivity: safeNum(rawRight?.sensitivity, DEFAULT_CONFIG.zones.rightEdge.sensitivity),
-    deadzonePercent: safeNum(
-      rawRight?.deadzonePercent,
-      DEFAULT_CONFIG.zones.rightEdge.deadzonePercent
-    ),
+    enabled:
+      rightRole === 'none'
+        ? false
+        : typeof rawRight?.enabled === 'boolean'
+          ? rawRight.enabled
+          : true,
+    edgeWidthPercent: safeNum(rawRight?.edgeWidthPercent, DEFAULT_CONFIG.zones.rightEdge.edgeWidthPercent, 5, 22),
+    zoneHeightPercent: safeNum(rawRight?.zoneHeightPercent, DEFAULT_CONFIG.zones.rightEdge.zoneHeightPercent, 40, 92),
+    sensitivity: safeNum(rawRight?.sensitivity, DEFAULT_CONFIG.zones.rightEdge.sensitivity, 0.4, 2.4),
+    deadzonePercent: safeNum(rawRight?.deadzonePercent, DEFAULT_CONFIG.zones.rightEdge.deadzonePercent, 0, 14),
   };
+
+  const topTriggerMode =
+    typeof rawTop?.triggerMode === 'string' && VALID_TRIGGER_MODES.includes(rawTop.triggerMode)
+      ? rawTop.triggerMode
+      : DEFAULT_CONFIG.zones.topTrigger.triggerMode;
 
   const top: GestureZoneDefinition = {
     ...DEFAULT_CONFIG.zones.topTrigger,
     ...(rawTop && typeof rawTop === 'object' ? rawTop : {}),
     role: 'none',
-    zoneHeightPercent: safeNum(
-      rawTop?.zoneHeightPercent,
-      DEFAULT_CONFIG.zones.topTrigger.zoneHeightPercent
-    ),
-    horizontalSpanPercent: safeNum(
-      rawTop?.horizontalSpanPercent,
-      DEFAULT_CONFIG.zones.topTrigger.horizontalSpanPercent
-    ),
+    triggerMode: topTriggerMode,
+    zoneHeightPercent: safeNum(rawTop?.zoneHeightPercent, DEFAULT_CONFIG.zones.topTrigger.zoneHeightPercent, 8, 26),
+    horizontalSpanPercent: safeNum(rawTop?.horizontalSpanPercent, DEFAULT_CONFIG.zones.topTrigger.horizontalSpanPercent, 20, 64),
   };
+
+  const tlMode =
+    typeof rawTL?.triggerMode === 'string' && VALID_TRIGGER_MODES.includes(rawTL.triggerMode)
+      ? rawTL.triggerMode
+      : DEFAULT_CONFIG.zones.topLeftCorner.triggerMode;
 
   const topLeftCorner: GestureZoneDefinition = {
     ...DEFAULT_CONFIG.zones.topLeftCorner,
     ...(rawTL && typeof rawTL === 'object' ? rawTL : {}),
     role: 'none',
-    edgeWidthPercent: safeNum(
-      rawTL?.edgeWidthPercent,
-      DEFAULT_CONFIG.zones.topLeftCorner.edgeWidthPercent
-    ),
-    zoneHeightPercent: safeNum(
-      rawTL?.zoneHeightPercent,
-      DEFAULT_CONFIG.zones.topLeftCorner.zoneHeightPercent
-    ),
+    triggerMode: tlMode,
+    edgeWidthPercent: safeNum(rawTL?.edgeWidthPercent, DEFAULT_CONFIG.zones.topLeftCorner.edgeWidthPercent, 8, 24),
+    zoneHeightPercent: safeNum(rawTL?.zoneHeightPercent, DEFAULT_CONFIG.zones.topLeftCorner.zoneHeightPercent, 10, 24),
   };
+
+  const trMode =
+    typeof rawTR?.triggerMode === 'string' && VALID_TRIGGER_MODES.includes(rawTR.triggerMode)
+      ? rawTR.triggerMode
+      : DEFAULT_CONFIG.zones.topRightCorner.triggerMode;
 
   const topRightCorner: GestureZoneDefinition = {
     ...DEFAULT_CONFIG.zones.topRightCorner,
     ...(rawTR && typeof rawTR === 'object' ? rawTR : {}),
     role: 'none',
-    edgeWidthPercent: safeNum(
-      rawTR?.edgeWidthPercent,
-      DEFAULT_CONFIG.zones.topRightCorner.edgeWidthPercent
-    ),
-    zoneHeightPercent: safeNum(
-      rawTR?.zoneHeightPercent,
-      DEFAULT_CONFIG.zones.topRightCorner.zoneHeightPercent
-    ),
+    triggerMode: trMode,
+    edgeWidthPercent: safeNum(rawTR?.edgeWidthPercent, DEFAULT_CONFIG.zones.topRightCorner.edgeWidthPercent, 8, 24),
+    zoneHeightPercent: safeNum(rawTR?.zoneHeightPercent, DEFAULT_CONFIG.zones.topRightCorner.zoneHeightPercent, 10, 24),
   };
 
   const smartDetection: SmartDetectionSettings = {
     ...DEFAULT_CONFIG.smartDetection,
     ...(rawSmart && typeof rawSmart === 'object' ? rawSmart : {}),
     preset: safePreset(rawSmart?.preset, DEFAULT_CONFIG.smartDetection.preset),
-    accelerationCurve: safeCurve(
-      rawSmart?.accelerationCurve,
-      DEFAULT_CONFIG.smartDetection.accelerationCurve
-    ),
-    minHoldMs: safeNum(rawSmart?.minHoldMs, DEFAULT_CONFIG.smartDetection.minHoldMs),
-    directionLockRatio: safeNum(
-      rawSmart?.directionLockRatio,
-      DEFAULT_CONFIG.smartDetection.directionLockRatio
-    ),
-    maxFingerSize: safeNum(rawSmart?.maxFingerSize, DEFAULT_CONFIG.smartDetection.maxFingerSize),
-    typingCooldownMs: safeNum(
-      rawSmart?.typingCooldownMs,
-      DEFAULT_CONFIG.smartDetection.typingCooldownMs
-    ),
-    multiTouchCooldownMs: safeNum(
-      rawSmart?.multiTouchCooldownMs,
-      DEFAULT_CONFIG.smartDetection.multiTouchCooldownMs
-    ),
-    minTapMs: safeNum(rawSmart?.minTapMs, DEFAULT_CONFIG.smartDetection.minTapMs),
-    maxTapMs: safeNum(rawSmart?.maxTapMs, DEFAULT_CONFIG.smartDetection.maxTapMs),
-    forceThreshold: safeNum(
-      rawSmart?.forceThreshold,
-      DEFAULT_CONFIG.smartDetection.forceThreshold
+    accelerationCurve: safeCurve(rawSmart?.accelerationCurve, DEFAULT_CONFIG.smartDetection.accelerationCurve),
+    minHoldMs: safeNum(rawSmart?.minHoldMs, DEFAULT_CONFIG.smartDetection.minHoldMs, 0, 250),
+    directionLockRatio: safeNum(rawSmart?.directionLockRatio, DEFAULT_CONFIG.smartDetection.directionLockRatio, 1.0, 3.0),
+    maxFingerSize: safeNum(rawSmart?.maxFingerSize, DEFAULT_CONFIG.smartDetection.maxFingerSize, 10, 24),
+    typingCooldownMs: safeNum(rawSmart?.typingCooldownMs, DEFAULT_CONFIG.smartDetection.typingCooldownMs, 0, 800),
+    multiTouchCooldownMs: safeNum(rawSmart?.multiTouchCooldownMs, DEFAULT_CONFIG.smartDetection.multiTouchCooldownMs, 0, 600),
+    minTapMs: safeNum(rawSmart?.minTapMs, DEFAULT_CONFIG.smartDetection.minTapMs, 0, 120),
+    maxTapMs: safeNum(rawSmart?.maxTapMs, DEFAULT_CONFIG.smartDetection.maxTapMs, 120, 600),
+    forceThreshold: safeNum(rawSmart?.forceThreshold, DEFAULT_CONFIG.smartDetection.forceThreshold, 0.9, 2.2),
+    edgeSwitchLock:
+      typeof rawSmart?.edgeSwitchLock === 'boolean'
+        ? rawSmart.edgeSwitchLock
+        : DEFAULT_CONFIG.smartDetection.edgeSwitchLock,
+    oppositeEdgeCooldownMs: safeNum(
+      rawSmart?.oppositeEdgeCooldownMs,
+      DEFAULT_CONFIG.smartDetection.oppositeEdgeCooldownMs,
+      0,
+      1200
     ),
   };
 
+  const appearance =
+    typeof raw.appearance === 'string' && VALID_APPEARANCES.includes(raw.appearance)
+      ? raw.appearance
+      : DEFAULT_CONFIG.appearance;
+
+  const overlayPosition =
+    typeof raw.overlay?.position === 'string' && VALID_POSITIONS.includes(raw.overlay.position)
+      ? raw.overlay.position
+      : DEFAULT_CONFIG.overlay.position;
+
   const overlayDisplayMode =
     raw.overlay?.displayMode === 'hidden' ? 'hidden' : 'glass';
+
+  const hapticIntensity =
+    typeof raw.haptics?.intensity === 'string' && VALID_INTENSITIES.includes(raw.haptics.intensity)
+      ? raw.haptics.intensity
+      : DEFAULT_CONFIG.haptics.intensity;
 
   return {
     ...DEFAULT_CONFIG,
     ...raw,
     schemaVersion: 3,
+    appearance,
     zones: {
       leftEdge: left,
       rightEdge: right,
@@ -200,14 +276,18 @@ function mergeWithDefaults(raw: Partial<EdgeControlConfig> | null): EdgeControlC
       ...DEFAULT_CONFIG.overlay,
       ...(raw.overlay && typeof raw.overlay === 'object' ? raw.overlay : {}),
       displayMode: overlayDisplayMode,
-      durationMs: safeNum(raw.overlay?.durationMs, DEFAULT_CONFIG.overlay.durationMs),
+      position: overlayPosition,
+      durationMs: safeNum(raw.overlay?.durationMs, DEFAULT_CONFIG.overlay.durationMs, 600, 3000),
     },
     haptics: {
       ...DEFAULT_CONFIG.haptics,
       ...(raw.haptics && typeof raw.haptics === 'object' ? raw.haptics : {}),
+      intensity: hapticIntensity,
       stepIntervalPercent: safeNum(
         raw.haptics?.stepIntervalPercent,
-        DEFAULT_CONFIG.haptics.stepIntervalPercent
+        DEFAULT_CONFIG.haptics.stepIntervalPercent,
+        5,
+        25
       ),
     },
     system: {
@@ -245,14 +325,20 @@ export function useEdgeConfig() {
           ...prev.zones[zoneId],
           ...patch,
         };
-        if ((zoneId === 'leftEdge' || zoneId === 'rightEdge') && patch.role) {
-          const validRole = safeRole(patch.role, prev.zones[zoneId].role);
-          nextZone.role = validRole;
-          nextZone.roleDescription = EDGE_ROLE_META[validRole].label;
-          if (validRole === 'none') {
-            nextZone.enabled = false;
-          } else if (prev.zones[zoneId].role === 'none') {
-            nextZone.enabled = true;
+        if (zoneId === 'leftEdge' || zoneId === 'rightEdge') {
+          if (patch.role) {
+            const validRole = safeRole(patch.role, prev.zones[zoneId].role);
+            nextZone.role = validRole;
+            nextZone.roleDescription = EDGE_ROLE_META[validRole].label;
+            if (validRole === 'none') {
+              nextZone.enabled = false;
+            } else if (prev.zones[zoneId].role === 'none') {
+              nextZone.enabled = true;
+            }
+          } else if (patch.enabled === true && nextZone.role === 'none') {
+            const fallbackRole: EdgeRole = zoneId === 'leftEdge' ? 'brightness' : 'volume';
+            nextZone.role = fallbackRole;
+            nextZone.roleDescription = EDGE_ROLE_META[fallbackRole].label;
           }
         }
         return {
@@ -381,11 +467,30 @@ export function useEdgeConfig() {
     }
   }, []);
 
+  const copyEdgeGeometryToOpposite = useCallback((source: 'leftEdge' | 'rightEdge') => {
+    const target: 'leftEdge' | 'rightEdge' = source === 'leftEdge' ? 'rightEdge' : 'leftEdge';
+    setConfig((prev) => ({
+      ...prev,
+      zones: {
+        ...prev.zones,
+        [target]: {
+          ...prev.zones[target],
+          edgeWidthPercent: prev.zones[source].edgeWidthPercent,
+          zoneHeightPercent: prev.zones[source].zoneHeightPercent,
+          sensitivity: prev.zones[source].sensitivity,
+          deadzonePercent: prev.zones[source].deadzonePercent,
+          invertDirection: prev.zones[source].invertDirection,
+        },
+      },
+    }));
+  }, []);
+
   return {
     config,
     setEnabled,
     setAppearance,
     updateZone,
+    copyEdgeGeometryToOpposite,
     setSlotAction,
     setTopSecondaryEnabled,
     updateSmartDetection,

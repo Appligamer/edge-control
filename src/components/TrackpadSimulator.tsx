@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState, type PointerEvent as ReactPointerEvent} from 'react';
-import {CornerUpLeft, CornerUpRight, Crosshair, Search, SkipForward, Sun, Volume2, Zap} from 'lucide-react';
+import {CornerUpLeft, CornerUpRight, Crosshair, Lock, Search, SkipForward, Sun, Volume2, Zap} from 'lucide-react';
 import {
   EDGE_ROLE_META,
   applyAccelerationCurve,
@@ -92,15 +92,20 @@ export function TrackpadSimulator({
   const padRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<ActiveDrag | null>(null);
   const lastKeyTimestampRef = useRef<number>(-10000);
+  const lastTriggerRef = useRef<number>(-1000);
+  const lastEdgeRef = useRef<{zone: 'leftEdge' | 'rightEdge'; releasedAt: number} | null>(null);
+  const lockTimerRef = useRef<number | null>(null);
 
   const [touchKind, setTouchKind] = useState<SimulatedTouchKind>('finger');
   const [activeZone, setActiveZone] = useState<ZoneId | null>(null);
   const [hoverZone, setHoverZone] = useState<ZoneId | null>(null);
+  const [lockedEdge, setLockedEdge] = useState<'leftEdge' | 'rightEdge' | null>(null);
   const [cursor, setCursor] = useState<{x: number; y: number} | null>(null);
   const [isHovering, setIsHovering] = useState(false);
+  const [holdProgress, setHoldProgress] = useState(0);
   const [detection, setDetection] = useState<DetectionFeedback>({
     phase: 'idle',
-    reason: 'Bereit',
+    reason: 'Bereit — ziehe am Rand oder tippe oben',
   });
 
   useEffect(() => {
@@ -108,7 +113,10 @@ export function TrackpadSimulator({
       lastKeyTimestampRef.current = performance.now();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (lockTimerRef.current) window.clearTimeout(lockTimerRef.current);
+    };
   }, []);
 
   const leftZone = config.zones.leftEdge;
@@ -123,8 +131,25 @@ export function TrackpadSimulator({
   const rightCornerSummary = formatActionSummary(config.topRightAction);
   const smart = config.smartDetection;
 
+  // Verhindert optische und logische Überlappungen zwischen Ecken und oberer Mitte.
+  const leftClearPct = topLeftCorner.enabled ? topLeftCorner.edgeWidthPercent : 0;
+  const rightClearPct = topRightCorner.enabled ? topRightCorner.edgeWidthPercent : 0;
+  const maxSafeSpanPct = Math.max(16, (50 - Math.max(leftClearPct, rightClearPct)) * 2);
+  const effectiveTopSpanPct = Math.min(topZone.horizontalSpanPercent, maxSafeSpanPct);
+
+  const leftTopMin = topLeftCorner.enabled ? topLeftCorner.zoneHeightPercent + 2 : 6;
+  const leftAvail = Math.max(20, 94 - leftTopMin);
+  const leftHeightPct = Math.min(leftAvail, leftZone.zoneHeightPercent);
+  const leftEdgeTopPct = leftTopMin + (leftAvail - leftHeightPct) / 2;
+  const leftEdgeBottomPct = 100 - (leftEdgeTopPct + leftHeightPct);
+
+  const rightTopMin = topRightCorner.enabled ? topRightCorner.zoneHeightPercent + 2 : 6;
+  const rightAvail = Math.max(20, 94 - rightTopMin);
+  const rightHeightPct = Math.min(rightAvail, rightZone.zoneHeightPercent);
+  const rightEdgeTopPct = rightTopMin + (rightAvail - rightHeightPct) / 2;
+  const rightEdgeBottomPct = 100 - (rightEdgeTopPct + rightHeightPct);
+
   const resolveZone = (nx: number, ny: number): ZoneId | null => {
-    // Obere Ecken zuerst prüfen, damit sie nicht von den Randzonen überdeckt werden.
     if (
       topLeftCorner.enabled &&
       nx <= topLeftCorner.edgeWidthPercent / 100 &&
@@ -141,22 +166,28 @@ export function TrackpadSimulator({
     }
 
     const topEnd = topZone.zoneHeightPercent / 100;
-    const halfSpan = topZone.horizontalSpanPercent / 200;
+    const halfSpan = effectiveTopSpanPct / 200;
     if (topZone.enabled && ny <= topEnd && Math.abs(nx - 0.5) <= halfSpan) {
       return 'topTrigger';
     }
 
     const leftEnd = leftZone.edgeWidthPercent / 100;
     const rightStart = 1 - rightZone.edgeWidthPercent / 100;
-    if (leftZone.enabled && leftZone.role !== 'none' && nx <= leftEnd && ny >= 0.06 && ny <= 0.94) {
+    if (
+      leftZone.enabled &&
+      leftZone.role !== 'none' &&
+      nx <= leftEnd &&
+      ny >= leftEdgeTopPct / 100 &&
+      ny <= (leftEdgeTopPct + leftHeightPct) / 100
+    ) {
       return 'leftEdge';
     }
     if (
       rightZone.enabled &&
       rightZone.role !== 'none' &&
       nx >= rightStart &&
-      ny >= 0.06 &&
-      ny <= 0.94
+      ny >= rightEdgeTopPct / 100 &&
+      ny <= (rightEdgeTopPct + rightHeightPct) / 100
     ) {
       return 'rightEdge';
     }
@@ -165,7 +196,7 @@ export function TrackpadSimulator({
 
   const getNormalizedCoords = (e: ReactPointerEvent<HTMLDivElement>) => {
     const rect = padRef.current?.getBoundingClientRect();
-    if (!rect) return null;
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
     const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
     return {nx, ny};
@@ -175,6 +206,7 @@ export function TrackpadSimulator({
     const coords = getNormalizedCoords(e);
     if (!coords) return;
     setCursor({x: coords.nx * 100, y: coords.ny * 100});
+    setHoldProgress(0);
 
     if (!config.enabled) return;
 
@@ -197,6 +229,36 @@ export function TrackpadSimulator({
       smart.typingCooldownMs > 0 && now - lastKeyTimestampRef.current < smart.typingCooldownMs;
 
     if (smart.enabled) {
+      if (
+        smart.edgeSwitchLock &&
+        smart.oppositeEdgeCooldownMs > 0 &&
+        (hit === 'leftEdge' || hit === 'rightEdge') &&
+        lastEdgeRef.current &&
+        lastEdgeRef.current.zone !== hit
+      ) {
+        const elapsed = now - lastEdgeRef.current.releasedAt;
+        if (elapsed < smart.oppositeEdgeCooldownMs) {
+          const remaining = Math.ceil(smart.oppositeEdgeCooldownMs - elapsed);
+          const oppositeLabel = hit === 'rightEdge' ? 'Links' : 'Rechts';
+          dragRef.current = {
+            zone: hit,
+            phase: 'rejected',
+            startX: coords.nx,
+            startY: coords.ny,
+            lastY: coords.ny,
+            lastTime: now,
+            startTime: now,
+            shiftForce: false,
+            rejectReason: `Seitenwechsel-Sperre nach ${oppositeLabel} (${remaining} ms)`,
+          };
+          setDetection({
+            phase: 'rejected',
+            reason: `Blockiert: Seitenwechsel-Sperre nach ${oppositeLabel} (${remaining} ms)`,
+          });
+          return;
+        }
+      }
+
       if (smart.multiTouchLock && touchKind === 'twoFinger') {
         dragRef.current = {
           zone: hit,
@@ -207,9 +269,9 @@ export function TrackpadSimulator({
           lastTime: now,
           startTime: now,
           shiftForce: false,
-          rejectReason: 'Verworfen: 2-Finger-Scroll/Zoom aktiv',
+          rejectReason: 'Blockiert: 2-Finger-Scroll aktiv',
         };
-        setDetection({phase: 'rejected', reason: 'Verworfen: 2-Finger-Scroll/Zoom aktiv'});
+        setDetection({phase: 'rejected', reason: 'Blockiert: 2-Finger-Scroll aktiv'});
         return;
       }
 
@@ -223,11 +285,11 @@ export function TrackpadSimulator({
           lastTime: now,
           startTime: now,
           shiftForce: false,
-          rejectReason: `Verworfen: Handballen (${21} > ${smart.maxFingerSize.toFixed(1)})`,
+          rejectReason: `Blockiert: Handballen (> ${smart.maxFingerSize.toFixed(1)})`,
         };
         setDetection({
           phase: 'rejected',
-          reason: `Verworfen: Handballen (Größe > ${smart.maxFingerSize.toFixed(1)})`,
+          reason: `Blockiert: Handballen (> ${smart.maxFingerSize.toFixed(1)})`,
         });
         return;
       }
@@ -242,10 +304,18 @@ export function TrackpadSimulator({
           lastTime: now,
           startTime: now,
           shiftForce: false,
-          rejectReason: 'Verworfen: Schreib-Sperre nach Tastendruck',
+          rejectReason: 'Blockiert: Schreib-Sperre aktiv',
         };
-        setDetection({phase: 'rejected', reason: 'Verworfen: Schreib-Sperre nach Tastendruck'});
+        setDetection({phase: 'rejected', reason: 'Blockiert: Schreib-Sperre aktiv'});
         return;
+      }
+    }
+
+    if (hit === 'leftEdge' || hit === 'rightEdge') {
+      const opp: 'leftEdge' | 'rightEdge' = hit === 'leftEdge' ? 'rightEdge' : 'leftEdge';
+      if (smart.enabled && smart.edgeSwitchLock && smart.oppositeEdgeCooldownMs > 0) {
+        setLockedEdge(opp);
+        if (lockTimerRef.current) window.clearTimeout(lockTimerRef.current);
       }
     }
 
@@ -267,21 +337,21 @@ export function TrackpadSimulator({
       setDetection({
         phase: 'candidate',
         reason: wantsForce
-          ? `Force Click erkannt → ${secondarySummary.title}`
-          : 'Prüfe Tap / Force Click…',
+          ? `Force Click → ${secondarySummary.title}`
+          : `Tap → ${actionSummary.title}`,
       });
     } else if (hit === 'topLeftCorner' || hit === 'topRightCorner') {
       setDetection({
         phase: 'candidate',
         reason:
           hit === 'topLeftCorner'
-            ? `Ecke links · ${leftCornerSummary.title}`
-            : `Ecke rechts · ${rightCornerSummary.title}`,
+            ? `Ecke links → ${leftCornerSummary.title}`
+            : `Ecke rechts → ${rightCornerSummary.title}`,
       });
     } else if (initialPhase === 'candidate') {
       setDetection({
         phase: 'candidate',
-        reason: 'Prüfe Absicht (Haltezeit & Winkel)…',
+        reason: 'Prüfe Haltezeit & Richtung…',
       });
     } else {
       const role = hit === 'leftEdge' ? leftZone.role : rightZone.role;
@@ -306,8 +376,9 @@ export function TrackpadSimulator({
     if (drag.phase === 'rejected') return;
 
     const now = performance.now();
-    const dtSec = Math.max(0.008, (now - drag.lastTime) / 1000);
-    const deltaY = drag.lastY - coords.ny; // Nach oben ziehen = positiv
+    const dtSec = Math.max(0.006, Math.min(0.12, (now - drag.lastTime) / 1000));
+    const rawDeltaY = drag.lastY - coords.ny;
+    const deltaY = Math.max(-0.08, Math.min(0.08, rawDeltaY));
     drag.lastY = coords.ny;
     drag.lastTime = now;
 
@@ -321,27 +392,29 @@ export function TrackpadSimulator({
       const driftedInward =
         smart.enabled &&
         smart.cursorDriftCancel &&
-        ((drag.zone === 'leftEdge' && coords.nx > edgeWidth * 1.45) ||
-          (drag.zone === 'rightEdge' && coords.nx < 1 - edgeWidth * 1.45));
+        ((drag.zone === 'leftEdge' && coords.nx > edgeWidth * 1.55) ||
+          (drag.zone === 'rightEdge' && coords.nx < 1 - edgeWidth * 1.55));
 
       if (driftedInward) {
         drag.phase = 'rejected';
-        drag.rejectReason = 'Verworfen: Cursor-Drift nach innen';
-        setDetection({phase: 'rejected', reason: 'Verworfen: Cursor-Drift nach innen'});
+        setHoldProgress(0);
+        setDetection({phase: 'rejected', reason: 'Abgebrochen: Cursor-Drift nach innen'});
         return;
       }
 
       if (drag.phase === 'candidate') {
         const holdMs = now - drag.startTime;
-        const ratio = totalDY / Math.max(totalDX, 0.0005);
+        const ratio = totalDY / Math.max(totalDX, 0.001);
         const angleDeg = Math.round((Math.atan2(totalDY, totalDX) * 180) / Math.PI);
+        const pct = smart.minHoldMs > 0 ? Math.min(1, holdMs / smart.minHoldMs) : 1;
+        setHoldProgress(pct);
 
-        if (totalDX > 0.025 && ratio < smart.directionLockRatio * 0.72) {
+        if (totalDX > 0.045 && ratio < smart.directionLockRatio * 0.68) {
           drag.phase = 'rejected';
-          drag.rejectReason = `Verworfen: zu flacher Winkel (${angleDeg}°)`;
+          setHoldProgress(0);
           setDetection({
             phase: 'rejected',
-            reason: `Verworfen: zu flacher Winkel (${angleDeg}°)`,
+            reason: `Blockiert: zu flacher Winkel (${angleDeg}°)`,
             angleDeg,
           });
           return;
@@ -349,6 +422,7 @@ export function TrackpadSimulator({
 
         if (holdMs >= smart.minHoldMs && totalDY >= deadzone && ratio >= smart.directionLockRatio) {
           drag.phase = 'engaged';
+          setHoldProgress(1);
           setDetection({
             phase: 'engaged',
             reason: `Aktiv · ${EDGE_ROLE_META[zoneCfg.role]?.shortLabel ?? zoneCfg.role}`,
@@ -379,21 +453,24 @@ export function TrackpadSimulator({
   const handlePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     const coords = getNormalizedCoords(e);
+    const now = performance.now();
 
     if (drag && config.enabled && drag.phase !== 'rejected') {
-      const durationMs = performance.now() - drag.startTime;
+      const durationMs = now - drag.startTime;
       const travel = coords
         ? Math.hypot(coords.nx - drag.startX, coords.ny - drag.startY)
         : 0;
       const minTap = smart.enabled ? smart.minTapMs : 0;
-      const maxTap = smart.enabled ? smart.maxTapMs : 450;
+      const maxTap = smart.enabled ? Math.max(smart.maxTapMs, 380) : 500;
+      const canFire = now - lastTriggerRef.current > 240;
 
-      if (drag.zone === 'topTrigger') {
+      if (drag.zone === 'topTrigger' && canFire) {
         const isForce =
           config.topSecondaryEnabled &&
           (touchKind === 'forceClick' || drag.shiftForce || (durationMs >= 420 && travel < 0.055));
 
         if (isForce && coords) {
+          lastTriggerRef.current = now;
           onTriggerSlot('topSecondaryAction', coords.nx * 100, coords.ny * 100);
           setDetection({
             phase: 'engaged',
@@ -402,42 +479,60 @@ export function TrackpadSimulator({
         } else if (durationMs < minTap) {
           setDetection({
             phase: 'rejected',
-            reason: `Verworfen: zu kurz (${Math.round(durationMs)} ms)`,
+            reason: `Blockiert: zu kurz (${Math.round(durationMs)} ms)`,
           });
         } else if (durationMs > maxTap && topZone.triggerMode === 'tap') {
           setDetection({
             phase: 'rejected',
-            reason: `Verworfen: Finger lag zu lange auf (${Math.round(durationMs)} ms)`,
+            reason: `Blockiert: zu lange gehalten (${Math.round(durationMs)} ms)`,
           });
-        } else if (travel >= 0.05) {
-          setDetection({phase: 'rejected', reason: 'Verworfen: zu viel Bewegung beim Tippen'});
+        } else if (travel >= 0.055) {
+          setDetection({phase: 'rejected', reason: 'Blockiert: zu viel Bewegung'});
         } else if (coords) {
+          lastTriggerRef.current = now;
           onTriggerSlot('topTrigger', coords.nx * 100, coords.ny * 100);
           setDetection({phase: 'engaged', reason: `Ausgelöst · ${actionSummary.title}`});
         }
-      } else if (drag.zone === 'topLeftCorner' || drag.zone === 'topRightCorner') {
+      } else if ((drag.zone === 'topLeftCorner' || drag.zone === 'topRightCorner') && canFire) {
         const cornerCfg = drag.zone === 'topLeftCorner' ? topLeftCorner : topRightCorner;
         const summary = drag.zone === 'topLeftCorner' ? leftCornerSummary : rightCornerSummary;
         if (durationMs < minTap) {
           setDetection({
             phase: 'rejected',
-            reason: `Verworfen: zu kurz (${Math.round(durationMs)} ms)`,
+            reason: `Blockiert: zu kurz (${Math.round(durationMs)} ms)`,
           });
         } else if (durationMs > maxTap && cornerCfg.triggerMode === 'tap') {
           setDetection({
             phase: 'rejected',
-            reason: `Verworfen: Finger lag zu lange auf (${Math.round(durationMs)} ms)`,
+            reason: `Blockiert: zu lange gehalten (${Math.round(durationMs)} ms)`,
           });
         } else if (travel >= 0.055) {
-          setDetection({phase: 'rejected', reason: 'Verworfen: zu viel Bewegung in der Ecke'});
+          setDetection({phase: 'rejected', reason: 'Blockiert: zu viel Bewegung'});
         } else if (coords) {
+          lastTriggerRef.current = now;
           onTriggerSlot(drag.zone, coords.nx * 100, coords.ny * 100);
           setDetection({phase: 'engaged', reason: `Ausgelöst · ${summary.title}`});
         }
       } else if (drag.phase === 'candidate') {
-        setDetection({phase: 'rejected', reason: 'Verworfen: zu kurze Randberührung'});
+        setDetection({phase: 'rejected', reason: 'Blockiert: zu kurze Randberührung'});
       } else if (drag.phase === 'engaged') {
         setDetection({phase: 'idle', reason: 'Bereit'});
+      }
+    }
+
+    if (drag && (drag.zone === 'leftEdge' || drag.zone === 'rightEdge')) {
+      const wasActiveEdge =
+        drag.phase === 'engaged' || (drag.phase !== 'rejected' && now - drag.startTime >= 50);
+      if (wasActiveEdge && smart.enabled && smart.edgeSwitchLock && smart.oppositeEdgeCooldownMs > 0) {
+        lastEdgeRef.current = {zone: drag.zone, releasedAt: now};
+        const opp: 'leftEdge' | 'rightEdge' = drag.zone === 'leftEdge' ? 'rightEdge' : 'leftEdge';
+        setLockedEdge(opp);
+        if (lockTimerRef.current) window.clearTimeout(lockTimerRef.current);
+        lockTimerRef.current = window.setTimeout(() => {
+          setLockedEdge(null);
+        }, smart.oppositeEdgeCooldownMs);
+      } else {
+        setLockedEdge(null);
       }
     }
 
@@ -451,10 +546,23 @@ export function TrackpadSimulator({
 
     dragRef.current = null;
     setActiveZone(null);
+    setHoldProgress(0);
+  };
+
+  const handleDoubleClick = (e: ReactPointerEvent<HTMLDivElement> | React.MouseEvent<HTMLDivElement>) => {
+    if (!config.enabled) return;
+    const rect = padRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    const hit = resolveZone(nx, ny);
+    if (hit === 'topTrigger' || hit === 'topLeftCorner' || hit === 'topRightCorner') {
+      onTriggerSlot(hit, nx * 100, ny * 100);
+    }
   };
 
   const showGuides = config.system.showZoneGuidesOnHover || isHovering || activeZone !== null;
-  const topLeftPercent = (100 - topZone.horizontalSpanPercent) / 2;
+  const topLeftPercent = (100 - effectiveTopSpanPct) / 2;
   const leftIsAmber = leftZone.role === 'brightness';
   const rightIsAmber = rightZone.role === 'brightness';
 
@@ -488,18 +596,19 @@ export function TrackpadSimulator({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
-          className={`relative mx-auto aspect-[16/10] max-w-[660px] touch-none select-none overflow-hidden rounded-[18px] border border-black/10 bg-[#f7f8fa] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_2px_8px_rgba(15,23,42,0.06)] transition-opacity duration-200 dark:border-white/10 dark:bg-[#11141a] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_4px_14px_rgba(0,0,0,0.4)] ${
+          onDoubleClick={handleDoubleClick}
+          className={`relative mx-auto aspect-[16/9.6] max-w-[680px] touch-none select-none overflow-hidden rounded-[18px] border border-black/10 bg-[#f7f8fa] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_2px_8px_rgba(15,23,42,0.06)] transition-opacity duration-200 dark:border-white/10 dark:bg-[#11141a] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_4px_14px_rgba(0,0,0,0.4)] ${
             config.enabled ? 'cursor-crosshair' : 'cursor-not-allowed opacity-60'
           }`}
         >
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-6 text-center">
             {config.enabled ? (
               <>
-                <p className="font-display text-[14px] sm:text-[15px] font-semibold tracking-tight text-[var(--text-primary)]/75">
-                  Force-Touch-Trackpad testen
+                <p className="font-display text-[14px] font-semibold tracking-tight text-[var(--text-primary)]/75">
+                  Interaktives Trackpad
                 </p>
-                <p className="mt-1 max-w-[340px] text-[12px] text-[var(--text-muted)]">
-                  Ziehe langsam oder zügig am Rand, tippe in die oberen Ecken oder halte oben für Force Click (auch mit Shift).
+                <p className="mt-1 max-w-[320px] text-[12px] text-[var(--text-muted)]">
+                  Ziehe am Rand nach oben/unten, tippe in die Ecken oder halte oben für Force Click.
                 </p>
               </>
             ) : (
@@ -517,71 +626,95 @@ export function TrackpadSimulator({
           {/* Linke Randzone */}
           <div
             aria-hidden="true"
-            style={{width: `${leftZone.edgeWidthPercent}%`}}
-            className={`pointer-events-none absolute bottom-[6%] top-[19%] left-0 rounded-r-xl transition-all duration-150 flex flex-col items-center justify-center ${
+            style={{
+              width: `${leftZone.edgeWidthPercent}%`,
+              top: `${leftEdgeTopPct}%`,
+              bottom: `${leftEdgeBottomPct}%`,
+            }}
+            className={`pointer-events-none absolute left-0 rounded-r-xl transition-all duration-150 flex flex-col items-center justify-center ${
               !leftZone.enabled || leftZone.role === 'none' || !config.enabled
                 ? 'opacity-0'
-                : activeZone === 'leftEdge'
-                  ? leftIsAmber
-                    ? 'bg-[var(--amber-accent)]/25 ring-1 ring-inset ring-[var(--amber-accent)]/55 opacity-100'
-                    : 'bg-[var(--accent)]/25 ring-1 ring-inset ring-[var(--accent)]/55 opacity-100'
-                  : hoverZone === 'leftEdge' || selectedZone === 'leftEdge'
+                : lockedEdge === 'leftEdge'
+                  ? 'bg-black/[0.03] ring-1 ring-inset ring-dashed ring-slate-400/60 dark:bg-white/[0.04] dark:ring-white/25 opacity-100'
+                  : activeZone === 'leftEdge'
                     ? leftIsAmber
-                      ? 'bg-[var(--amber-accent)]/14 ring-1 ring-inset ring-[var(--amber-accent)]/35 opacity-100'
-                      : 'bg-[var(--accent)]/14 ring-1 ring-inset ring-[var(--accent)]/35 opacity-100'
-                    : showGuides
+                      ? 'bg-[var(--amber-accent)]/25 ring-1 ring-inset ring-[var(--amber-accent)]/55 opacity-100'
+                      : 'bg-[var(--accent)]/25 ring-1 ring-inset ring-[var(--accent)]/55 opacity-100'
+                    : hoverZone === 'leftEdge' || selectedZone === 'leftEdge'
                       ? leftIsAmber
-                        ? 'bg-[var(--amber-accent)]/[0.07] opacity-100'
-                        : 'bg-[var(--accent)]/[0.07] opacity-100'
-                      : 'opacity-0'
+                        ? 'bg-[var(--amber-accent)]/14 ring-1 ring-inset ring-[var(--amber-accent)]/35 opacity-100'
+                        : 'bg-[var(--accent)]/14 ring-1 ring-inset ring-[var(--accent)]/35 opacity-100'
+                      : showGuides
+                        ? leftIsAmber
+                          ? 'bg-[var(--amber-accent)]/[0.07] opacity-100'
+                          : 'bg-[var(--accent)]/[0.07] opacity-100'
+                        : 'opacity-0'
             }`}
           >
-            {renderEdgeIcon(
-              leftZone.role,
-              `h-3.5 w-3.5 ${leftIsAmber ? 'text-[var(--amber-accent)]' : 'text-[var(--accent)]'}`
+            {lockedEdge === 'leftEdge' ? (
+              <Lock className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            ) : (
+              <>
+                {renderEdgeIcon(
+                  leftZone.role,
+                  `h-3.5 w-3.5 ${leftIsAmber ? 'text-[var(--amber-accent)]' : 'text-[var(--accent)]'}`
+                )}
+                <span
+                  className={`mt-1 font-mono text-[10px] font-medium ${
+                    leftIsAmber ? 'text-[var(--amber-accent)]' : 'text-[var(--accent)]'
+                  }`}
+                >
+                  {edgeValueLabel(leftZone.role, volume, brightness, zoomLevel)}
+                </span>
+              </>
             )}
-            <span
-              className={`mt-1 font-mono text-[10px] font-medium ${
-                leftIsAmber ? 'text-[var(--amber-accent)]' : 'text-[var(--accent)]'
-              }`}
-            >
-              {edgeValueLabel(leftZone.role, volume, brightness, zoomLevel)}
-            </span>
           </div>
 
           {/* Rechte Randzone */}
           <div
             aria-hidden="true"
-            style={{width: `${rightZone.edgeWidthPercent}%`}}
-            className={`pointer-events-none absolute bottom-[6%] top-[19%] right-0 rounded-l-xl transition-all duration-150 flex flex-col items-center justify-center ${
+            style={{
+              width: `${rightZone.edgeWidthPercent}%`,
+              top: `${rightEdgeTopPct}%`,
+              bottom: `${rightEdgeBottomPct}%`,
+            }}
+            className={`pointer-events-none absolute right-0 rounded-l-xl transition-all duration-150 flex flex-col items-center justify-center ${
               !rightZone.enabled || rightZone.role === 'none' || !config.enabled
                 ? 'opacity-0'
-                : activeZone === 'rightEdge'
-                  ? rightIsAmber
-                    ? 'bg-[var(--amber-accent)]/25 ring-1 ring-inset ring-[var(--amber-accent)]/55 opacity-100'
-                    : 'bg-[var(--accent)]/25 ring-1 ring-inset ring-[var(--accent)]/55 opacity-100'
-                  : hoverZone === 'rightEdge' || selectedZone === 'rightEdge'
+                : lockedEdge === 'rightEdge'
+                  ? 'bg-black/[0.03] ring-1 ring-inset ring-dashed ring-slate-400/60 dark:bg-white/[0.04] dark:ring-white/25 opacity-100'
+                  : activeZone === 'rightEdge'
                     ? rightIsAmber
-                      ? 'bg-[var(--amber-accent)]/14 ring-1 ring-inset ring-[var(--amber-accent)]/35 opacity-100'
-                      : 'bg-[var(--accent)]/14 ring-1 ring-inset ring-[var(--accent)]/35 opacity-100'
-                    : showGuides
+                      ? 'bg-[var(--amber-accent)]/25 ring-1 ring-inset ring-[var(--amber-accent)]/55 opacity-100'
+                      : 'bg-[var(--accent)]/25 ring-1 ring-inset ring-[var(--accent)]/55 opacity-100'
+                    : hoverZone === 'rightEdge' || selectedZone === 'rightEdge'
                       ? rightIsAmber
-                        ? 'bg-[var(--amber-accent)]/[0.07] opacity-100'
-                        : 'bg-[var(--accent)]/[0.07] opacity-100'
-                      : 'opacity-0'
+                        ? 'bg-[var(--amber-accent)]/14 ring-1 ring-inset ring-[var(--amber-accent)]/35 opacity-100'
+                        : 'bg-[var(--accent)]/14 ring-1 ring-inset ring-[var(--accent)]/35 opacity-100'
+                      : showGuides
+                        ? rightIsAmber
+                          ? 'bg-[var(--amber-accent)]/[0.07] opacity-100'
+                          : 'bg-[var(--accent)]/[0.07] opacity-100'
+                        : 'opacity-0'
             }`}
           >
-            {renderEdgeIcon(
-              rightZone.role,
-              `h-3.5 w-3.5 ${rightIsAmber ? 'text-[var(--amber-accent)]' : 'text-[var(--accent)]'}`
+            {lockedEdge === 'rightEdge' ? (
+              <Lock className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            ) : (
+              <>
+                {renderEdgeIcon(
+                  rightZone.role,
+                  `h-3.5 w-3.5 ${rightIsAmber ? 'text-[var(--amber-accent)]' : 'text-[var(--accent)]'}`
+                )}
+                <span
+                  className={`mt-1 font-mono text-[10px] font-medium ${
+                    rightIsAmber ? 'text-[var(--amber-accent)]' : 'text-[var(--accent)]'
+                  }`}
+                >
+                  {edgeValueLabel(rightZone.role, volume, brightness, zoomLevel)}
+                </span>
+              </>
             )}
-            <span
-              className={`mt-1 font-mono text-[10px] font-medium ${
-                rightIsAmber ? 'text-[var(--amber-accent)]' : 'text-[var(--accent)]'
-              }`}
-            >
-              {edgeValueLabel(rightZone.role, volume, brightness, zoomLevel)}
-            </span>
           </div>
 
           {/* Obere Ecke links */}
@@ -633,7 +766,7 @@ export function TrackpadSimulator({
             aria-hidden="true"
             style={{
               left: `${topLeftPercent}%`,
-              width: `${topZone.horizontalSpanPercent}%`,
+              width: `${effectiveTopSpanPct}%`,
               height: `${topZone.zoneHeightPercent}%`,
             }}
             className={`pointer-events-none absolute top-0 rounded-b-xl transition-all duration-150 flex items-center justify-center gap-1.5 px-2 ${
@@ -656,7 +789,7 @@ export function TrackpadSimulator({
             </span>
           </div>
 
-          {/* Simulierter Kontaktpunkt */}
+          {/* Simulierter Kontaktpunkt mit Live-Fortschrittsring */}
           {cursor && (
             <>
               <span
@@ -668,12 +801,23 @@ export function TrackpadSimulator({
                     : touchKind === 'forceClick'
                       ? 'h-5 w-5 bg-[var(--accent)]/75 ring-4 ring-[var(--accent)]/25'
                       : activeZone && detection.phase === 'engaged'
-                        ? 'h-4 w-4 bg-[var(--accent)]/65 shadow-sm'
+                        ? 'h-4 w-4 bg-[var(--accent)]/70 shadow-sm'
                         : activeZone && detection.phase === 'rejected'
-                          ? 'h-4 w-4 bg-[var(--amber-accent)]/65'
+                          ? 'h-4 w-4 bg-[var(--amber-accent)]/70'
                           : 'h-3.5 w-3.5 bg-slate-900/25 dark:bg-white/35'
                 }`}
               />
+              {activeZone && detection.phase === 'candidate' && holdProgress > 0 && (
+                <span
+                  aria-hidden="true"
+                  style={{
+                    left: `${cursor.x}%`,
+                    top: `${cursor.y}%`,
+                    transform: `translate(-50%, -50%) scale(${0.7 + holdProgress * 0.9})`,
+                  }}
+                  className="pointer-events-none absolute h-7 w-7 rounded-full border-2 border-[var(--accent)]/60"
+                />
+              )}
               {touchKind === 'twoFinger' && (
                 <span
                   aria-hidden="true"
@@ -696,36 +840,36 @@ export function TrackpadSimulator({
         </div>
       </div>
 
-      {/* Ruhige Live-Diagnose, Kalibrierung & Test-Kontakt-Wahl */}
-      <div className="flex flex-col gap-2.5 px-1">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-          <span className={statusColorClass}>{detection.reason}</span>
+      {/* Ruhige Einzeilen-Diagnose + Test-Kontakt-Wahl */}
+      <div className="flex flex-col gap-2.5 px-1 sm:flex-row sm:items-center sm:justify-between">
+        <span className={`text-[12px] ${statusColorClass}`}>{detection.reason}</span>
+
+        <div className="flex items-center gap-3 self-start sm:self-auto">
+          <div className="flex items-center gap-0.5 rounded-lg bg-black/[0.04] p-0.5 dark:bg-white/[0.05]">
+            {testModes.map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() => setTouchKind(mode.id)}
+                className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  touchKind === mode.id
+                    ? 'bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
 
           <button
             type="button"
             onClick={onOpenCalibration}
-            className="inline-flex items-center gap-1.5 font-medium text-[var(--accent)] hover:underline underline-offset-4 whitespace-nowrap"
+            className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--accent)] hover:underline underline-offset-4 whitespace-nowrap shrink-0"
           >
             <Crosshair className="h-3.5 w-3.5" />
             Kalibrieren
           </button>
-        </div>
-
-        <div className="flex items-center gap-1 overflow-x-auto rounded-lg bg-black/[0.04] p-0.5 dark:bg-white/[0.05] self-start">
-          {testModes.map((mode) => (
-            <button
-              key={mode.id}
-              type="button"
-              onClick={() => setTouchKind(mode.id)}
-              className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                touchKind === mode.id
-                  ? 'bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-sm'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {mode.label}
-            </button>
-          ))}
         </div>
       </div>
     </div>

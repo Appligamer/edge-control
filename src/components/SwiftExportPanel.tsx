@@ -30,6 +30,8 @@ export function SwiftExportPanel({config}: SwiftExportPanelProps) {
     setDownloadingZip(true);
     try {
       await downloadSwiftProjectZip(files, config);
+    } catch (err) {
+      console.error('Export fehlgeschlagen:', err);
     } finally {
       setDownloadingZip(false);
     }

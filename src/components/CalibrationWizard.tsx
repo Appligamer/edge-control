@@ -38,6 +38,7 @@ export function CalibrationWizard({open, config, onClose, onApply}: CalibrationW
 
   const [step, setStep] = useState<StepIndex>(0);
   const [cursor, setCursor] = useState<{x: number; y: number} | null>(null);
+  const [trail, setTrail] = useState<Array<{x: number; y: number}>>([]);
   const [leftSamples, setLeftSamples] = useState<number[]>([]);
   const [rightSamples, setRightSamples] = useState<number[]>([]);
   const [ratioSamples, setRatioSamples] = useState<number[]>([]);
@@ -49,6 +50,7 @@ export function CalibrationWizard({open, config, onClose, onApply}: CalibrationW
     if (!open) return;
     setStep(0);
     setCursor(null);
+    setTrail([]);
     setLeftSamples([]);
     setRightSamples([]);
     setRatioSamples([]);
@@ -124,7 +126,7 @@ export function CalibrationWizard({open, config, onClose, onApply}: CalibrationW
 
   const getNormalized = (e: ReactPointerEvent<HTMLDivElement>) => {
     const rect = padRef.current?.getBoundingClientRect();
-    if (!rect) return null;
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
     return {
       nx: clamp((e.clientX - rect.left) / rect.width, 0, 1),
       ny: clamp((e.clientY - rect.top) / rect.height, 0, 1),
@@ -135,6 +137,7 @@ export function CalibrationWizard({open, config, onClose, onApply}: CalibrationW
     const coords = getNormalized(e);
     if (!coords) return;
     setCursor({x: coords.nx * 100, y: coords.ny * 100});
+    setTrail([{x: coords.nx * 100, y: coords.ny * 100}]);
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -152,8 +155,10 @@ export function CalibrationWizard({open, config, onClose, onApply}: CalibrationW
   const handleMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const coords = getNormalized(e);
     if (!coords) return;
-    setCursor({x: coords.nx * 100, y: coords.ny * 100});
+    const pt = {x: coords.nx * 100, y: coords.ny * 100};
+    setCursor(pt);
     if (!dragRef.current) return;
+    setTrail((prev) => (prev.length > 60 ? [...prev.slice(1), pt] : [...prev, pt]));
     dragRef.current.maxAbsDX = Math.max(
       dragRef.current.maxAbsDX,
       Math.abs(coords.nx - dragRef.current.startX)
@@ -183,6 +188,7 @@ export function CalibrationWizard({open, config, onClose, onApply}: CalibrationW
         setLeftSamples(nextLeft);
         if (rightSamples.length > 0) {
           setStep(1);
+          setTrail([]);
           setHint('Ziehe zweimal senkrecht an einem Rand — einmal langsam, einmal zügig.');
         } else {
           setHint('Links gemessen. Ziehe jetzt am rechten Rand entlang.');
@@ -193,6 +199,7 @@ export function CalibrationWizard({open, config, onClose, onApply}: CalibrationW
         setRightSamples(nextRight);
         if (leftSamples.length > 0) {
           setStep(1);
+          setTrail([]);
           setHint('Ziehe zweimal senkrecht an einem Rand — einmal langsam, einmal zügig.');
         } else {
           setHint('Rechts gemessen. Ziehe jetzt am linken Rand entlang.');
@@ -215,6 +222,7 @@ export function CalibrationWizard({open, config, onClose, onApply}: CalibrationW
       setHoldSamples(nextHolds);
       if (nextRatios.length >= 2) {
         setStep(2);
+        setTrail([]);
         setHint('Tippe zweimal entspannt auf den oberen mittleren Bereich.');
       } else {
         setHint('1 von 2 gemessen. Noch einmal etwas zügiger vertikal wischen.');
@@ -231,6 +239,7 @@ export function CalibrationWizard({open, config, onClose, onApply}: CalibrationW
       setTopSamples(nextTop);
       if (nextTop.length >= 2) {
         setStep(3);
+        setTrail([]);
         setHint('Kalibrierung abgeschlossen — prüfe die vorgeschlagenen Werte.');
       } else {
         setHint('1 von 2 gemessen. Noch einmal oben mittig tippen.');
@@ -245,8 +254,23 @@ export function CalibrationWizard({open, config, onClose, onApply}: CalibrationW
     setRatioSamples([]);
     setHoldSamples([]);
     setTopSamples([]);
+    setTrail([]);
     setCursor(null);
     setHint('Ziehe einmal am linken und einmal am rechten Rand entlang.');
+  };
+
+  const advanceStep = () => {
+    setTrail([]);
+    if (step === 0) {
+      setStep(1);
+      setHint('Ziehe zweimal senkrecht an einem Rand — einmal langsam, einmal zügig.');
+    } else if (step === 1) {
+      setStep(2);
+      setHint('Tippe zweimal entspannt auf den oberen mittleren Bereich.');
+    } else if (step === 2) {
+      setStep(3);
+      setHint('Kalibrierung abgeschlossen — prüfe die vorgeschlagenen Werte.');
+    }
   };
 
   const stepLabels = ['Randbreite', 'Winkel & Tempo', 'Obere Zone', 'Ergebnis'];
@@ -376,6 +400,25 @@ export function CalibrationWizard({open, config, onClose, onApply}: CalibrationW
                   </span>
                 </div>
 
+                {trail.length > 1 && (
+                  <svg
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 h-full w-full"
+                  >
+                    <polyline
+                      fill="none"
+                      stroke="var(--accent)"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeOpacity="0.65"
+                      points={trail.map((p) => `${p.x},${p.y}`).join(' ')}
+                    />
+                  </svg>
+                )}
+
                 {cursor && (
                   <span
                     aria-hidden="true"
@@ -459,6 +502,15 @@ export function CalibrationWizard({open, config, onClose, onApply}: CalibrationW
             >
               Abbrechen
             </button>
+            {step < 3 && (
+              <button
+                type="button"
+                onClick={advanceStep}
+                className="rounded-xl border border-[var(--border-hairline)] bg-black/[0.04] px-3.5 py-2 text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] dark:bg-white/[0.06]"
+              >
+                Überspringen
+              </button>
+            )}
             {step === 3 && (
               <button
                 type="button"

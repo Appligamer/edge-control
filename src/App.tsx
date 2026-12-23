@@ -1,15 +1,14 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import {FolderArchive} from 'lucide-react';
+import {FolderArchive, Moon, Sun} from 'lucide-react';
 import {CalibrationWizard} from './components/CalibrationWizard';
 import {ConfiguratorPanel, type ConfigTab} from './components/ConfiguratorPanel';
-import {MacMenuBarStage} from './components/MacMenuBarStage';
+import {MacMenuBarStage, type MediaPlaybackState} from './components/MacMenuBarStage';
 import {SwiftExportPanel} from './components/SwiftExportPanel';
 import {TrackpadSimulator} from './components/TrackpadSimulator';
 import {generateSwiftProject} from './generators/swiftProject';
 import {useEdgeConfig} from './hooks/useEdgeConfig';
 import {
   formatActionSummary,
-  type ActionLogEntry,
   type OverlayPayload,
   type TrackpadActionConfig,
   type TriggerSlotId,
@@ -18,25 +17,11 @@ import {
 } from './types/config';
 import {downloadSwiftProjectZip} from './utils/exportZip';
 
-function timeNow(): string {
-  const d = new Date();
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(
-    d.getSeconds()
-  ).padStart(2, '0')}`;
-}
-
-function slotLabel(slot: TriggerSlotId): string {
-  switch (slot) {
-    case 'topTrigger':
-      return 'Obere Zone';
-    case 'topSecondaryAction':
-      return 'Obere Zone (Force)';
-    case 'topLeftCorner':
-      return 'Ecke oben links';
-    case 'topRightCorner':
-      return 'Ecke oben rechts';
-  }
-}
+const DEMO_TRACKS: ReadonlyArray<{title: string; artist: string}> = [
+  {title: 'Morgenlicht über Berlin', artist: 'Lukas Brenner'},
+  {title: 'Klavier im Regen', artist: 'Nordic Sketch'},
+  {title: 'Späte Autobahn', artist: 'Klangwerk 04'},
+];
 
 export default function App() {
   const {
@@ -44,6 +29,7 @@ export default function App() {
     setEnabled,
     setAppearance,
     updateZone,
+    copyEdgeGeometryToOpposite,
     setSlotAction,
     setTopSecondaryEnabled,
     updateSmartDetection,
@@ -77,29 +63,47 @@ export default function App() {
   }, [isDarkResolved]);
 
   const [volume, setVolume] = useState(58);
+  const [muted, setMuted] = useState(false);
   const [brightness, setBrightness] = useState(82);
   const [zoomLevel, setZoomLevel] = useState(100);
+  const [media, setMedia] = useState<MediaPlaybackState>({
+    playing: true,
+    trackIndex: 0,
+    title: DEMO_TRACKS[0].title,
+    artist: DEMO_TRACKS[0].artist,
+  });
   const [selectedZone, setSelectedZone] = useState<ZoneId>('rightEdge');
   const [activeTab, setActiveTab] = useState<ConfigTab>('zones');
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [calibrationOpen, setCalibrationOpen] = useState(false);
   const [snappedWindow, setSnappedWindow] = useState<WindowSnapMode | null>(null);
+  const [shutterFlash, setShutterFlash] = useState(false);
 
   const [overlayPayload, setOverlayPayload] = useState<OverlayPayload | null>(null);
   const [overlayVisible, setOverlayVisible] = useState(false);
   const [hapticPulse, setHapticPulse] = useState<{id: number; x: number; y: number} | null>(null);
-  const [recentLogs, setRecentLogs] = useState<ActionLogEntry[]>([]);
   const [exportingHeader, setExportingHeader] = useState(false);
 
   const dismissTimerRef = useRef<number | null>(null);
-  const snapTimerRef = useRef<number | null>(null);
+  const shutterTimerRef = useRef<number | null>(null);
   const pulseCounterRef = useRef(0);
   const skipAccumulatorRef = useRef(0);
+  const volumeRef = useRef(volume);
+  const mutedRef = useRef(muted);
+  const brightnessRef = useRef(brightness);
+  const zoomRef = useRef(zoomLevel);
+  const mediaRef = useRef(media);
   const lastDetentRef = useRef<{volume: number; brightness: number; zoom: number}>({
     volume: -1,
     brightness: -1,
     zoom: -1,
   });
+
+  volumeRef.current = volume;
+  mutedRef.current = muted;
+  brightnessRef.current = brightness;
+  zoomRef.current = zoomLevel;
+  mediaRef.current = media;
 
   const swiftFiles = useMemo(() => generateSwiftProject(config), [config]);
 
@@ -129,12 +133,8 @@ export default function App() {
 
   useEffect(() => {
     return () => {
-      if (dismissTimerRef.current) {
-        window.clearTimeout(dismissTimerRef.current);
-      }
-      if (snapTimerRef.current) {
-        window.clearTimeout(snapTimerRef.current);
-      }
+      if (dismissTimerRef.current) window.clearTimeout(dismissTimerRef.current);
+      if (shutterTimerRef.current) window.clearTimeout(shutterTimerRef.current);
     };
   }, []);
 
@@ -151,18 +151,91 @@ export default function App() {
           : config.haptics.intensity === 'medium'
             ? 14
             : 22;
-      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        navigator.vibrate(ms);
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(ms);
+        }
+      } catch {
+        // Vibration kann in Desktop-Browsern oder iFrames blockiert sein
       }
     },
     [config.haptics.enabled, config.haptics.intensity]
   );
 
-  const appendLog = useCallback((zoneLabel: string, summary: string) => {
-    setRecentLogs((prev) => [
-      {id: `${Date.now()}-${Math.random()}`, zoneLabel, summary, time: timeNow()},
-      ...prev.slice(0, 4),
-    ]);
+  const handleToggleMute = useCallback(
+    (contactX = 92, contactY = 50) => {
+      const nextMuted = !mutedRef.current;
+      mutedRef.current = nextMuted;
+      setMuted(nextMuted);
+      fireHapticPulse(contactX, contactY);
+      showOverlay({
+        kind: 'volume',
+        label: nextMuted ? 'Stumm' : 'Lautstärke',
+        value: nextMuted ? 0 : volumeRef.current,
+        iconKey: nextMuted
+          ? 'volumeMute'
+          : volumeRef.current < 45
+            ? 'volumeLow'
+            : 'volumeHigh',
+        timestamp: Date.now(),
+      });
+    },
+    [fireHapticPulse, showOverlay]
+  );
+
+  const handleMediaControl = useCallback(
+    (command: 'playPause' | 'nextTrack' | 'previousTrack', contactX = 50, contactY = 8) => {
+      const current = mediaRef.current;
+      let next: MediaPlaybackState = current;
+      let label = '';
+      let detail = '';
+      let iconKey: OverlayPayload['iconKey'] = 'playPause';
+
+      if (command === 'playPause') {
+        const playing = !current.playing;
+        next = {...current, playing};
+        label = playing ? 'Wiedergabe' : 'Pause';
+        detail = current.title;
+        iconKey = 'playPause';
+      } else {
+        const delta = command === 'nextTrack' ? 1 : -1;
+        const idx = (current.trackIndex + delta + DEMO_TRACKS.length) % DEMO_TRACKS.length;
+        const track = DEMO_TRACKS[idx];
+        next = {
+          playing: true,
+          trackIndex: idx,
+          title: track.title,
+          artist: track.artist,
+        };
+        label = command === 'nextTrack' ? 'Nächster Titel' : 'Vorheriger Titel';
+        detail = `${track.title} · ${track.artist}`;
+        iconKey = command === 'nextTrack' ? 'nextTrack' : 'previousTrack';
+      }
+
+      mediaRef.current = next;
+      setMedia(next);
+      fireHapticPulse(contactX, contactY);
+      showOverlay({
+        kind: 'action',
+        label,
+        detail,
+        iconKey,
+        timestamp: Date.now(),
+      });
+    },
+    [fireHapticPulse, showOverlay]
+  );
+
+  const handleSnapWindow = useCallback((mode: WindowSnapMode | null) => {
+    setSnappedWindow((prev) => (mode !== null && prev === mode ? null : mode));
+  }, []);
+
+  const triggerShutterFlash = useCallback(() => {
+    setShutterFlash(true);
+    if (shutterTimerRef.current) window.clearTimeout(shutterTimerRef.current);
+    shutterTimerRef.current = window.setTimeout(() => {
+      setShutterFlash(false);
+    }, 220);
   }, []);
 
   const handleEdgeSwipe = useCallback(
@@ -171,76 +244,69 @@ export default function App() {
       const step = Math.max(1, config.haptics.stepIntervalPercent);
 
       if (role === 'volume') {
-        setVolume((prev) => {
-          const next = Math.max(0, Math.min(100, prev + deltaPercent));
-          const bucket = Math.floor(Math.round(next) / step);
-          if (lastDetentRef.current.volume !== bucket) {
-            lastDetentRef.current.volume = bucket;
-            fireHapticPulse(contactX, contactY);
-          }
-          showOverlay({
-            kind: 'volume',
-            label: 'Lautstärke',
-            value: next,
-            iconKey: next <= 1 ? 'volumeMute' : next < 45 ? 'volumeLow' : 'volumeHigh',
-            timestamp: Date.now(),
-          });
-          return next;
+        const next = Math.max(0, Math.min(100, volumeRef.current + deltaPercent));
+        volumeRef.current = next;
+        setVolume(next);
+        const nextMuted = next <= 0.5;
+        if (mutedRef.current !== nextMuted) {
+          mutedRef.current = nextMuted;
+          setMuted(nextMuted);
+        }
+        const bucket = Math.floor(Math.round(next) / step);
+        if (lastDetentRef.current.volume !== bucket) {
+          lastDetentRef.current.volume = bucket;
+          fireHapticPulse(contactX, contactY);
+        }
+        showOverlay({
+          kind: 'volume',
+          label: nextMuted ? 'Stumm' : 'Lautstärke',
+          value: next,
+          iconKey: nextMuted ? 'volumeMute' : next < 45 ? 'volumeLow' : 'volumeHigh',
+          timestamp: Date.now(),
         });
       } else if (role === 'brightness') {
-        setBrightness((prev) => {
-          const next = Math.max(10, Math.min(100, prev + deltaPercent));
-          const bucket = Math.floor(Math.round(next) / step);
-          if (lastDetentRef.current.brightness !== bucket) {
-            lastDetentRef.current.brightness = bucket;
-            fireHapticPulse(contactX, contactY);
-          }
-          showOverlay({
-            kind: 'brightness',
-            label: 'Helligkeit',
-            value: next,
-            iconKey: 'brightness',
-            timestamp: Date.now(),
-          });
-          return next;
+        const next = Math.max(10, Math.min(100, brightnessRef.current + deltaPercent));
+        brightnessRef.current = next;
+        setBrightness(next);
+        const bucket = Math.floor(Math.round(next) / step);
+        if (lastDetentRef.current.brightness !== bucket) {
+          lastDetentRef.current.brightness = bucket;
+          fireHapticPulse(contactX, contactY);
+        }
+        showOverlay({
+          kind: 'brightness',
+          label: 'Helligkeit',
+          value: next,
+          iconKey: 'brightness',
+          timestamp: Date.now(),
         });
       } else if (role === 'zoom') {
-        setZoomLevel((prev) => {
-          const next = Math.max(50, Math.min(200, prev + deltaPercent * 0.8));
-          const bucket = Math.floor(Math.round(next) / 10);
-          if (lastDetentRef.current.zoom !== bucket) {
-            lastDetentRef.current.zoom = bucket;
-            fireHapticPulse(contactX, contactY);
-          }
-          showOverlay({
-            kind: 'zoom',
-            label: 'Zoom',
-            value: ((next - 50) / 150) * 100,
-            detail: `${Math.round(next)}%`,
-            iconKey: 'zoom',
-            timestamp: Date.now(),
-          });
-          return next;
+        const next = Math.max(50, Math.min(200, zoomRef.current + deltaPercent * 0.8));
+        zoomRef.current = next;
+        setZoomLevel(next);
+        const bucket = Math.floor(Math.round(next) / 10);
+        if (lastDetentRef.current.zoom !== bucket) {
+          lastDetentRef.current.zoom = bucket;
+          fireHapticPulse(contactX, contactY);
+        }
+        showOverlay({
+          kind: 'zoom',
+          label: 'Zoom',
+          value: ((next - 50) / 150) * 100,
+          detail: `${Math.round(next)}%`,
+          iconKey: 'zoom',
+          timestamp: Date.now(),
         });
       } else if (role === 'mediaSkip') {
         skipAccumulatorRef.current += deltaPercent;
         if (Math.abs(skipAccumulatorRef.current) >= 18) {
           const forward = skipAccumulatorRef.current > 0;
           skipAccumulatorRef.current = 0;
-          fireHapticPulse(contactX, contactY);
-          const title = forward ? 'Nächster Titel' : 'Vorheriger Titel';
-          showOverlay({
-            kind: 'action',
-            label: title,
-            detail: 'Medien-Wischen',
-            iconKey: forward ? 'nextTrack' : 'previousTrack',
-            timestamp: Date.now(),
-          });
-          appendLog(config.zones[zoneId].label, title);
+          handleMediaControl(forward ? 'nextTrack' : 'previousTrack', contactX, contactY);
         }
       }
     },
-    [appendLog, config.haptics.stepIntervalPercent, config.zones, fireHapticPulse, showOverlay]
+    [config.haptics.stepIntervalPercent, config.zones, fireHapticPulse, handleMediaControl, showOverlay]
   );
 
   const handleTriggerSlot = useCallback(
@@ -254,15 +320,22 @@ export default function App() {
               ? config.topLeftAction
               : config.topRightAction;
 
+      if (action.type === 'media') {
+        if (action.command === 'mute') {
+          handleToggleMute(contactX, contactY);
+        } else {
+          handleMediaControl(action.command, contactX, contactY);
+        }
+        return;
+      }
+
       const info = formatActionSummary(action);
       fireHapticPulse(contactX, contactY, slot === 'topSecondaryAction');
 
       if (action.type === 'windowSnap') {
-        setSnappedWindow(action.mode);
-        if (snapTimerRef.current) window.clearTimeout(snapTimerRef.current);
-        snapTimerRef.current = window.setTimeout(() => {
-          setSnappedWindow(null);
-        }, 3200);
+        handleSnapWindow(action.mode);
+      } else if (action.type === 'screenshot') {
+        triggerShutterFlash();
       }
 
       showOverlay({
@@ -272,16 +345,18 @@ export default function App() {
         iconKey: info.iconKey,
         timestamp: Date.now(),
       });
-      appendLog(slotLabel(slot), info.title);
     },
     [
-      appendLog,
       config.topAction,
       config.topLeftAction,
       config.topRightAction,
       config.topSecondaryAction,
       fireHapticPulse,
+      handleMediaControl,
+      handleSnapWindow,
+      handleToggleMute,
       showOverlay,
+      triggerShutterFlash,
     ]
   );
 
@@ -291,9 +366,13 @@ export default function App() {
         fireHapticPulse(92, 50);
         showOverlay({
           kind: 'volume',
-          label: 'Lautstärke',
-          value: volume,
-          iconKey: volume <= 1 ? 'volumeMute' : volume < 45 ? 'volumeLow' : 'volumeHigh',
+          label: mutedRef.current ? 'Stumm' : 'Lautstärke',
+          value: mutedRef.current ? 0 : volumeRef.current,
+          iconKey: mutedRef.current
+            ? 'volumeMute'
+            : volumeRef.current < 45
+              ? 'volumeLow'
+              : 'volumeHigh',
           timestamp: Date.now(),
         });
       } else if (kind === 'brightness') {
@@ -301,7 +380,7 @@ export default function App() {
         showOverlay({
           kind: 'brightness',
           label: 'Helligkeit',
-          value: brightness,
+          value: brightnessRef.current,
           iconKey: 'brightness',
           timestamp: Date.now(),
         });
@@ -309,7 +388,7 @@ export default function App() {
         handleTriggerSlot(slot ?? 'topTrigger');
       }
     },
-    [brightness, fireHapticPulse, handleTriggerSlot, showOverlay, volume]
+    [fireHapticPulse, handleTriggerSlot, showOverlay]
   );
 
   const scrollToSection = (id: string, tab?: ConfigTab) => {
@@ -321,6 +400,8 @@ export default function App() {
     setExportingHeader(true);
     try {
       await downloadSwiftProjectZip(swiftFiles, config);
+    } catch (err) {
+      console.error('Export fehlgeschlagen:', err);
     } finally {
       setExportingHeader(false);
     }
@@ -330,7 +411,7 @@ export default function App() {
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Einzeilige Kopfzeile */}
       <header className="sticky top-0 z-30 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)]/80 backdrop-blur-xl">
-        <div className="mx-auto flex h-16 max-w-[1280px] items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
+        <div className="mx-auto flex h-16 max-w-[1280px] items-center justify-between gap-6 px-4 sm:px-6 lg:px-8">
           <a
             href="#simulator"
             className="font-display text-[17px] font-bold tracking-tight text-[var(--text-primary)] whitespace-nowrap shrink-0"
@@ -367,31 +448,41 @@ export default function App() {
             </a>
           </nav>
 
-          <button
-            type="button"
-            onClick={handleHeaderExport}
-            disabled={exportingHeader}
-            className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-[12px] font-medium text-white transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-60 whitespace-nowrap shrink-0"
-          >
-            <FolderArchive className="h-3.5 w-3.5" />
-            {exportingHeader ? 'Exportiere…' : 'Swift-ZIP laden'}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAppearance(isDarkResolved ? 'light' : 'dark')}
+              aria-label={isDarkResolved ? 'Helles Design aktivieren' : 'Dunkles Design aktivieren'}
+              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-hairline)] text-[var(--text-secondary)] transition-colors hover:bg-black/[0.04] hover:text-[var(--text-primary)] dark:hover:bg-white/[0.06]"
+            >
+              {isDarkResolved ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={handleHeaderExport}
+              disabled={exportingHeader}
+              className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2 text-[12px] font-medium text-white transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-60 whitespace-nowrap shrink-0"
+            >
+              <FolderArchive className="h-3.5 w-3.5" />
+              {exportingHeader ? 'Exportiere…' : 'Swift-ZIP laden'}
+            </button>
+          </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-[1280px] space-y-16 px-4 pb-20 pt-8 sm:px-6 sm:pt-10 lg:px-8">
         <section id="simulator" className="scroll-mt-24 space-y-6">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
             <div className="max-w-2xl">
-              <h1 className="font-display text-[clamp(1.75rem,3vw,2.5rem)] font-semibold leading-[1.12] tracking-tight text-[var(--text-primary)] [text-wrap:balance]">
-                Trackpad-Ränder, Ecken &amp; Force Click frei steuern
+              <h1 className="font-display text-[clamp(1.75rem,3vw,2.4rem)] font-semibold leading-[1.12] tracking-tight text-[var(--text-primary)] [text-wrap:balance]">
+                Trackpad-Ränder &amp; Ecken frei steuern
               </h1>
-              <p className="mt-2.5 text-[14px] sm:text-[15px] leading-relaxed text-[var(--text-secondary)]">
-                Belege Ränder, obere Ecken und Force Click individuell, kalibriere deinen Greifbereich per Assistent und steuere Fenster oder Medien mit adaptiver Geschwindigkeitskurve — direkt vor dem Export auf dein MacBook Air M5.
+              <p className="mt-2 text-[14px] leading-relaxed text-[var(--text-secondary)]">
+                Teste Gesten, Medien, Zoom und Fenster-Snapping direkt live und lade anschließend dein fertiges macOS-Projekt herunter.
               </p>
             </div>
             <p className="text-[12px] text-[var(--text-muted)] whitespace-nowrap">
-              macOS 14+ · Apple Silicon · ca. 18–35 MB RAM
+              macOS 14+ · Apple Silicon
             </p>
           </div>
 
@@ -402,7 +493,10 @@ export default function App() {
                 isDarkResolved={isDarkResolved}
                 brightness={brightness}
                 volume={volume}
+                muted={muted}
                 zoomLevel={zoomLevel}
+                media={media}
+                shutterFlash={shutterFlash}
                 overlayPayload={overlayPayload}
                 overlayVisible={overlayVisible}
                 popoverOpen={popoverOpen}
@@ -412,9 +506,15 @@ export default function App() {
                   if (!next) setOverlayVisible(false);
                 }}
                 onToggleZone={(id, next) => updateZone(id, {enabled: next})}
+                onToggleMute={() => handleToggleMute()}
+                onMediaControl={(cmd) => handleMediaControl(cmd)}
+                onSnapWindow={handleSnapWindow}
                 onOpenSettingsSection={() => scrollToSection('konfigurator', 'zones')}
                 onTestTopAction={() => handleTriggerSlot('topTrigger')}
-                recentLogs={recentLogs}
+                onSelectZone={(zone) => {
+                  setSelectedZone(zone);
+                  setActiveTab('zones');
+                }}
                 snappedWindow={snappedWindow}
               />
 
@@ -440,6 +540,7 @@ export default function App() {
                 selectedZone={selectedZone}
                 onSelectZone={setSelectedZone}
                 onUpdateZone={updateZone}
+                onCopyEdgeGeometry={copyEdgeGeometryToOpposite}
                 onSetSlotAction={setSlotAction}
                 onSetTopSecondaryEnabled={setTopSecondaryEnabled}
                 onUpdateSmartDetection={updateSmartDetection}
@@ -473,7 +574,13 @@ export default function App() {
         onClose={() => setCalibrationOpen(false)}
         onApply={(result) => {
           applyCalibrationResult(result);
-          appendLog('Kalibrierung', `Ränder ${result.leftWidth}% / ${result.rightWidth}% · ${result.minHoldMs} ms`);
+          showOverlay({
+            kind: 'action',
+            label: 'Kalibrierung übernommen',
+            detail: `Ränder ${result.leftWidth}% / ${result.rightWidth}% · ${result.minHoldMs} ms`,
+            iconKey: 'shortcut',
+            timestamp: Date.now(),
+          });
         }}
       />
     </div>

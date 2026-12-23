@@ -2,10 +2,13 @@ import {useEffect, useRef, useState, type ChangeEvent} from 'react';
 import {
   Camera,
   Command,
+  Copy,
   Crosshair,
   Download,
+  Minus,
   PanelLeft,
   Play,
+  Plus,
   RotateCcw,
   Sparkles,
   Upload,
@@ -14,6 +17,7 @@ import {
   ACCELERATION_META,
   EDGE_ROLE_META,
   SMART_PRESETS,
+  formatActionSummary,
   formatHotkeyString,
   type AccelerationCurve,
   type AppearanceMode,
@@ -45,6 +49,7 @@ interface ConfiguratorPanelProps {
   selectedZone: ZoneId;
   onSelectZone: (zone: ZoneId) => void;
   onUpdateZone: (zoneId: ZoneId, patch: Partial<GestureZoneDefinition>) => void;
+  onCopyEdgeGeometry: (source: 'leftEdge' | 'rightEdge') => void;
   onSetSlotAction: (slot: TriggerSlotId, action: TrackpadActionConfig) => void;
   onSetTopSecondaryEnabled: (enabled: boolean) => void;
   onUpdateSmartDetection: (patch: Partial<SmartDetectionSettings>) => void;
@@ -111,6 +116,79 @@ function AccelerationCurvePreview({curve}: {curve: AccelerationCurve}) {
   );
 }
 
+interface PrecisionSliderProps {
+  label: string;
+  valueLabel: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  disabled?: boolean;
+  onChange: (next: number) => void;
+  hint?: string;
+}
+
+function PrecisionSlider({
+  label,
+  valueLabel,
+  value,
+  min,
+  max,
+  step,
+  disabled = false,
+  onChange,
+  hint,
+}: PrecisionSliderProps) {
+  const decimals = step < 0.1 ? 2 : step < 1 ? 1 : 0;
+  const clampStep = (delta: number) => {
+    const raw = value + delta;
+    const rounded = Number(Math.max(min, Math.min(max, raw)).toFixed(decimals));
+    onChange(rounded);
+  };
+
+  return (
+    <div className={disabled ? 'opacity-45' : ''}>
+      <div className="mb-1.5 flex items-center justify-between gap-2 text-[12px]">
+        <span className="text-[var(--text-secondary)] truncate">{label}</span>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            disabled={disabled || value <= min}
+            onClick={() => clampStep(-step)}
+            aria-label={`${label} verringern`}
+            className="flex h-5 w-5 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-black/[0.03] text-[var(--text-secondary)] transition-colors hover:bg-black/[0.07] hover:text-[var(--text-primary)] disabled:opacity-35 dark:bg-white/[0.04] dark:hover:bg-white/[0.1]"
+          >
+            <Minus className="h-2.5 w-2.5" />
+          </button>
+          <span className="min-w-[54px] text-center font-mono text-[11px] font-medium text-[var(--text-primary)]">
+            {valueLabel}
+          </span>
+          <button
+            type="button"
+            disabled={disabled || value >= max}
+            onClick={() => clampStep(step)}
+            aria-label={`${label} erhöhen`}
+            className="flex h-5 w-5 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-black/[0.03] text-[var(--text-secondary)] transition-colors hover:bg-black/[0.07] hover:text-[var(--text-primary)] disabled:opacity-35 dark:bg-white/[0.04] dark:hover:bg-white/[0.1]"
+          >
+            <Plus className="h-2.5 w-2.5" />
+          </button>
+        </div>
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="mac-range"
+      />
+      {hint && <p className="mt-1 text-[11px] leading-snug text-[var(--text-muted)]">{hint}</p>}
+    </div>
+  );
+}
+
 export function ConfiguratorPanel({
   config,
   activeTab,
@@ -118,6 +196,7 @@ export function ConfiguratorPanel({
   selectedZone,
   onSelectZone,
   onUpdateZone,
+  onCopyEdgeGeometry,
   onSetSlotAction,
   onSetTopSecondaryEnabled,
   onUpdateSmartDetection,
@@ -186,6 +265,10 @@ export function ConfiguratorPanel({
       );
       window.setTimeout(() => setImportStatus(null), 4000);
     };
+    reader.onerror = () => {
+      setImportStatus({ok: false, text: 'Die Datei konnte nicht gelesen werden.'});
+      window.setTimeout(() => setImportStatus(null), 4000);
+    };
     reader.readAsText(file);
     e.target.value = '';
   };
@@ -250,13 +333,20 @@ export function ConfiguratorPanel({
             <div className="grid grid-cols-5 gap-1 rounded-xl bg-black/[0.03] p-1 dark:bg-white/[0.04]">
               {zoneButtons.map((item) => {
                 const active = selectedZone === item.id;
-                const enabled = config.zones[item.id].enabled;
+                const z = config.zones[item.id];
+                const enabled = z.enabled;
+                const sub =
+                  item.id === 'leftEdge' || item.id === 'rightEdge'
+                    ? (EDGE_ROLE_META[z.role]?.shortLabel ?? '')
+                    : item.id === 'topTrigger'
+                      ? 'Tap'
+                      : 'Ecke';
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => onSelectZone(item.id)}
-                    className={`rounded-lg px-1.5 py-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    className={`rounded-lg px-1 py-1.5 text-center transition-colors ${
                       active
                         ? 'bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-sm'
                         : enabled
@@ -264,7 +354,12 @@ export function ConfiguratorPanel({
                           : 'text-[var(--text-muted)] line-through'
                     }`}
                   >
-                    {item.label}
+                    <span className="block text-[11px] font-medium leading-tight whitespace-nowrap">
+                      {item.label}
+                    </span>
+                    <span className="mt-0.5 block truncate text-[9px] text-[var(--text-muted)]">
+                      {sub}
+                    </span>
                   </button>
                 );
               })}
@@ -309,68 +404,50 @@ export function ConfiguratorPanel({
                   </select>
                 </label>
 
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between text-[12px]">
-                    <span className="text-[var(--text-secondary)]">Randzonenbreite</span>
-                    <span className="font-mono font-medium text-[var(--text-primary)]">
-                      {zone.edgeWidthPercent}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={5}
-                    max={22}
-                    step={1}
-                    value={zone.edgeWidthPercent}
-                    disabled={!zone.enabled}
-                    onChange={(e) =>
-                      onUpdateZone(selectedZone, {edgeWidthPercent: Number(e.target.value)})
-                    }
-                    className="mac-range"
-                  />
-                </div>
+                <PrecisionSlider
+                  label="Randzonenbreite"
+                  valueLabel={`${zone.edgeWidthPercent}%`}
+                  value={zone.edgeWidthPercent}
+                  min={5}
+                  max={22}
+                  step={1}
+                  disabled={!zone.enabled}
+                  onChange={(next) => onUpdateZone(selectedZone, {edgeWidthPercent: next})}
+                />
 
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between text-[12px]">
-                    <span className="text-[var(--text-secondary)]">Empfindlichkeit</span>
-                    <span className="font-mono font-medium text-[var(--text-primary)]">
-                      {zone.sensitivity.toFixed(1)}×
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.4}
-                    max={2.4}
-                    step={0.1}
-                    value={zone.sensitivity}
-                    disabled={!zone.enabled}
-                    onChange={(e) =>
-                      onUpdateZone(selectedZone, {sensitivity: Number(e.target.value)})
-                    }
-                    className="mac-range"
-                  />
-                </div>
+                <PrecisionSlider
+                  label="Vertikale Zonenhöhe"
+                  valueLabel={`${zone.zoneHeightPercent}%`}
+                  value={zone.zoneHeightPercent}
+                  min={40}
+                  max={92}
+                  step={2}
+                  disabled={!zone.enabled}
+                  onChange={(next) => onUpdateZone(selectedZone, {zoneHeightPercent: next})}
+                  hint="Mittig ausgerichtet — kleinere Höhe vermeidet Ecken- & Handballen-Kontakte."
+                />
 
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between text-[12px]">
-                    <span className="text-[var(--text-secondary)]">Totzone gegen Fehleingaben</span>
-                    <span className="font-mono font-medium text-[var(--text-primary)]">
-                      {zone.deadzonePercent}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={14}
-                    step={1}
-                    value={zone.deadzonePercent}
-                    disabled={!zone.enabled}
-                    onChange={(e) =>
-                      onUpdateZone(selectedZone, {deadzonePercent: Number(e.target.value)})
-                    }
-                    className="mac-range"
-                  />
-                </div>
+                <PrecisionSlider
+                  label="Empfindlichkeit"
+                  valueLabel={`${zone.sensitivity.toFixed(1)}×`}
+                  value={zone.sensitivity}
+                  min={0.4}
+                  max={2.4}
+                  step={0.1}
+                  disabled={!zone.enabled}
+                  onChange={(next) => onUpdateZone(selectedZone, {sensitivity: next})}
+                />
+
+                <PrecisionSlider
+                  label="Totzone gegen Fehleingaben"
+                  valueLabel={`${zone.deadzonePercent}%`}
+                  value={zone.deadzonePercent}
+                  min={0}
+                  max={14}
+                  step={1}
+                  disabled={!zone.enabled}
+                  onChange={(next) => onUpdateZone(selectedZone, {deadzonePercent: next})}
+                />
 
                 <div className="flex items-center justify-between pt-1">
                   <div>
@@ -388,6 +465,15 @@ export function ConfiguratorPanel({
                     label="Wischrichtung invertieren"
                   />
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => onCopyEdgeGeometry(selectedZone as 'leftEdge' | 'rightEdge')}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-hairline)] px-3 py-2 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-black/[0.03] hover:text-[var(--text-primary)] dark:hover:bg-white/[0.05]"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Werte auf {selectedZone === 'leftEdge' ? 'rechten' : 'linken'} Rand kopieren
+                </button>
               </div>
             ) : isCornerZone ? (
               <div className="space-y-4">
@@ -411,50 +497,32 @@ export function ConfiguratorPanel({
                   </div>
                 </div>
 
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between text-[12px]">
-                    <span className="text-[var(--text-secondary)]">Eckenbreite</span>
-                    <span className="font-mono font-medium text-[var(--text-primary)]">
-                      {zone.edgeWidthPercent}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={8}
-                    max={24}
-                    step={1}
-                    value={zone.edgeWidthPercent}
-                    disabled={!zone.enabled}
-                    onChange={(e) =>
-                      onUpdateZone(selectedZone, {
-                        edgeWidthPercent: Number(e.target.value),
-                        horizontalSpanPercent: Number(e.target.value),
-                      })
-                    }
-                    className="mac-range"
-                  />
-                </div>
+                <PrecisionSlider
+                  label="Eckenbreite"
+                  valueLabel={`${zone.edgeWidthPercent}%`}
+                  value={zone.edgeWidthPercent}
+                  min={8}
+                  max={24}
+                  step={1}
+                  disabled={!zone.enabled}
+                  onChange={(next) =>
+                    onUpdateZone(selectedZone, {
+                      edgeWidthPercent: next,
+                      horizontalSpanPercent: next,
+                    })
+                  }
+                />
 
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between text-[12px]">
-                    <span className="text-[var(--text-secondary)]">Eckenhöhe</span>
-                    <span className="font-mono font-medium text-[var(--text-primary)]">
-                      {zone.zoneHeightPercent}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={10}
-                    max={24}
-                    step={1}
-                    value={zone.zoneHeightPercent}
-                    disabled={!zone.enabled}
-                    onChange={(e) =>
-                      onUpdateZone(selectedZone, {zoneHeightPercent: Number(e.target.value)})
-                    }
-                    className="mac-range"
-                  />
-                </div>
+                <PrecisionSlider
+                  label="Eckenhöhe"
+                  valueLabel={`${zone.zoneHeightPercent}%`}
+                  value={zone.zoneHeightPercent}
+                  min={10}
+                  max={24}
+                  step={1}
+                  disabled={!zone.enabled}
+                  onChange={(next) => onUpdateZone(selectedZone, {zoneHeightPercent: next})}
+                />
 
                 <button
                   type="button"
@@ -489,46 +557,45 @@ export function ConfiguratorPanel({
                   </div>
                 </div>
 
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between text-[12px]">
-                    <span className="text-[var(--text-secondary)]">Zonenhöhe oben</span>
-                    <span className="font-mono font-medium text-[var(--text-primary)]">
-                      {zone.zoneHeightPercent}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={8}
-                    max={26}
-                    step={1}
-                    value={zone.zoneHeightPercent}
-                    disabled={!zone.enabled}
-                    onChange={(e) =>
-                      onUpdateZone('topTrigger', {zoneHeightPercent: Number(e.target.value)})
-                    }
-                    className="mac-range"
-                  />
-                </div>
+                <PrecisionSlider
+                  label="Zonenhöhe oben"
+                  valueLabel={`${zone.zoneHeightPercent}%`}
+                  value={zone.zoneHeightPercent}
+                  min={8}
+                  max={26}
+                  step={1}
+                  disabled={!zone.enabled}
+                  onChange={(next) => onUpdateZone('topTrigger', {zoneHeightPercent: next})}
+                />
 
                 <div>
-                  <div className="mb-1.5 flex items-center justify-between text-[12px]">
-                    <span className="text-[var(--text-secondary)]">Zonenbreite (zentriert)</span>
-                    <span className="font-mono font-medium text-[var(--text-primary)]">
-                      {zone.horizontalSpanPercent}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
+                  <PrecisionSlider
+                    label="Zonenbreite (zentriert)"
+                    valueLabel={`${zone.horizontalSpanPercent}%`}
+                    value={zone.horizontalSpanPercent}
                     min={20}
                     max={64}
                     step={2}
-                    value={zone.horizontalSpanPercent}
                     disabled={!zone.enabled}
-                    onChange={(e) =>
-                      onUpdateZone('topTrigger', {horizontalSpanPercent: Number(e.target.value)})
-                    }
-                    className="mac-range"
+                    onChange={(next) => onUpdateZone('topTrigger', {horizontalSpanPercent: next})}
                   />
+                  {(() => {
+                    const leftReserve = config.zones.topLeftCorner.enabled
+                      ? config.zones.topLeftCorner.edgeWidthPercent
+                      : 0;
+                    const rightReserve = config.zones.topRightCorner.enabled
+                      ? config.zones.topRightCorner.edgeWidthPercent
+                      : 0;
+                    const maxAvailable = Math.max(12, 100 - leftReserve - rightReserve);
+                    if (zone.horizontalSpanPercent > maxAvailable) {
+                      return (
+                        <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">
+                          Effektiv {maxAvailable}% breit, damit beide oberen Ecken frei bleiben.
+                        </p>
+                      );
+                    }
+                    return null;
+                  })()}
                 </div>
 
                 <div className="flex items-center justify-between rounded-xl border border-[var(--border-hairline)] px-3.5 py-2.5">
@@ -606,23 +673,33 @@ export function ConfiguratorPanel({
         {activeTab === 'actions' && (
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-black/[0.04] p-1 dark:bg-white/[0.05]">
-              {slotButtons.map((slot) => (
-                <button
-                  key={slot.id}
-                  type="button"
-                  onClick={() => {
-                    setRecordingHotkey(false);
-                    setActionSlot(slot.id);
-                  }}
-                  className={`rounded-lg px-2 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
-                    actionSlot === slot.id
-                      ? 'bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-sm'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {slot.label}
-                </button>
-              ))}
+              {slotButtons.map((slot) => {
+                const summary = formatActionSummary(getSlotAction(config, slot.id));
+                const slotDisabled =
+                  slot.id === 'topSecondaryAction' && !config.topSecondaryEnabled;
+                return (
+                  <button
+                    key={slot.id}
+                    type="button"
+                    onClick={() => {
+                      setRecordingHotkey(false);
+                      setActionSlot(slot.id);
+                    }}
+                    className={`rounded-lg px-2.5 py-2 text-left transition-colors ${
+                      actionSlot === slot.id
+                        ? 'bg-[var(--bg-surface-solid)] text-[var(--text-primary)] shadow-sm'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <span className="block text-[11px] font-medium whitespace-nowrap">
+                      {slot.label}
+                    </span>
+                    <span className="mt-0.5 block truncate text-[10px] text-[var(--text-muted)]">
+                      {slotDisabled ? 'Deaktiviert' : summary.title}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
 
             <div className="grid grid-cols-2 gap-2">
@@ -892,11 +969,17 @@ export function ConfiguratorPanel({
               })()}
             </div>
 
-            <div className="pt-2 border-t border-[var(--border-hairline)]">
+            <div className="space-y-2 pt-2 border-t border-[var(--border-hairline)]">
+              {actionSlot === 'topSecondaryAction' && !config.topSecondaryEnabled && (
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Force Click ist aktuell deaktiviert. Aktiviere es unter „Zonen → Oben“.
+                </p>
+              )}
               <button
                 type="button"
+                disabled={actionSlot === 'topSecondaryAction' && !config.topSecondaryEnabled}
                 onClick={() => onPreviewOverlay('action', actionSlot)}
-                className="w-full rounded-xl bg-[var(--accent)] px-4 py-2 text-[12px] font-medium text-white transition-colors hover:bg-[var(--accent-hover)] whitespace-nowrap"
+                className="w-full rounded-xl bg-[var(--accent)] px-4 py-2 text-[12px] font-medium text-white transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-45 whitespace-nowrap"
               >
                 Diese Aktion auslösen
               </button>
@@ -949,7 +1032,7 @@ export function ConfiguratorPanel({
               </div>
               <AccelerationCurvePreview curve={smart.accelerationCurve} />
               <p className="text-[11px] text-[var(--text-muted)]">
-                {ACCELERATION_META[smart.accelerationCurve].description}
+                {(ACCELERATION_META[smart.accelerationCurve] ?? ACCELERATION_META.adaptive).description}
               </p>
             </div>
 
@@ -980,84 +1063,98 @@ export function ConfiguratorPanel({
               </p>
             </div>
 
-            <div className={`space-y-3.5 ${!smart.enabled ? 'opacity-45 pointer-events-none' : ''}`}>
-              <div>
-                <div className="mb-1 flex items-center justify-between text-[12px]">
-                  <span className="text-[var(--text-secondary)]">Mindest-Haltezeit</span>
-                  <span className="font-mono font-medium text-[var(--text-primary)]">
-                    {smart.minHoldMs} ms
-                  </span>
+            <div className={`space-y-4 ${!smart.enabled ? 'opacity-45 pointer-events-none' : ''}`}>
+              {/* Seitenwechsel-Sperre prominent */}
+              <div className="space-y-3 rounded-2xl border border-[var(--border-hairline)] bg-black/[0.015] p-3.5 dark:bg-white/[0.02]">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[13px] font-medium text-[var(--text-primary)]">
+                      Ein-Seiten-Sperre (Links ↔ Rechts)
+                    </p>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Kein versehentlicher Wechsel von Helligkeit zu Lautstärke
+                    </p>
+                  </div>
+                  <MacSwitch
+                    checked={smart.edgeSwitchLock}
+                    onChange={(next) => onUpdateSmartDetection({edgeSwitchLock: next})}
+                    label="Seitenwechsel-Sperre aktivieren"
+                  />
                 </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={250}
-                  step={5}
-                  value={smart.minHoldMs}
-                  onChange={(e) => onUpdateSmartDetection({minHoldMs: Number(e.target.value)})}
-                  className="mac-range"
-                />
-              </div>
 
-              <div>
-                <div className="mb-1 flex items-center justify-between text-[12px]">
-                  <span className="text-[var(--text-secondary)]">Richtungs-Sperre (steil hoch/runter)</span>
-                  <span className="font-mono font-medium text-[var(--text-primary)]">
-                    {smart.directionLockRatio.toFixed(2)}×
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={1.0}
-                  max={3.0}
-                  step={0.05}
-                  value={smart.directionLockRatio}
-                  onChange={(e) =>
-                    onUpdateSmartDetection({directionLockRatio: Number(e.target.value)})
-                  }
-                  className="mac-range"
-                />
-              </div>
-
-              <div>
-                <div className="mb-1 flex items-center justify-between text-[12px]">
-                  <span className="text-[var(--text-secondary)]">Schreib-Sperre nach Tastendruck</span>
-                  <span className="font-mono font-medium text-[var(--text-primary)]">
-                    {smart.typingCooldownMs} ms
-                  </span>
-                </div>
-                <input
-                  type="range"
+                <PrecisionSlider
+                  label="Sperrzeit nach Randwechsel"
+                  valueLabel={`${smart.oppositeEdgeCooldownMs} ms`}
+                  value={smart.oppositeEdgeCooldownMs}
                   min={0}
-                  max={800}
+                  max={1200}
                   step={25}
-                  value={smart.typingCooldownMs}
-                  onChange={(e) =>
-                    onUpdateSmartDetection({typingCooldownMs: Number(e.target.value)})
-                  }
-                  className="mac-range"
+                  disabled={!smart.edgeSwitchLock}
+                  onChange={(next) => onUpdateSmartDetection({oppositeEdgeCooldownMs: next})}
+                  hint="So lange bleibt die Gegenseite gesperrt, nachdem du einen Rand loslässt."
                 />
               </div>
 
-              <div>
-                <div className="mb-1 flex items-center justify-between text-[12px]">
-                  <span className="text-[var(--text-secondary)]">Force-Click-Schwelle (oben)</span>
-                  <span className="font-mono font-medium text-[var(--text-primary)]">
-                    {smart.forceThreshold.toFixed(2)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.9}
-                  max={2.2}
-                  step={0.05}
-                  value={smart.forceThreshold}
-                  onChange={(e) =>
-                    onUpdateSmartDetection({forceThreshold: Number(e.target.value)})
-                  }
-                  className="mac-range"
-                />
-              </div>
+              <PrecisionSlider
+                label="Mindest-Haltezeit"
+                valueLabel={`${smart.minHoldMs} ms`}
+                value={smart.minHoldMs}
+                min={0}
+                max={250}
+                step={5}
+                onChange={(next) => onUpdateSmartDetection({minHoldMs: next})}
+              />
+
+              <PrecisionSlider
+                label="Richtungs-Sperre (steil hoch/runter)"
+                valueLabel={`${smart.directionLockRatio.toFixed(2)}×`}
+                value={smart.directionLockRatio}
+                min={1.0}
+                max={3.0}
+                step={0.05}
+                onChange={(next) => onUpdateSmartDetection({directionLockRatio: next})}
+              />
+
+              <PrecisionSlider
+                label="Schreib-Sperre nach Tastendruck"
+                valueLabel={`${smart.typingCooldownMs} ms`}
+                value={smart.typingCooldownMs}
+                min={0}
+                max={800}
+                step={25}
+                onChange={(next) => onUpdateSmartDetection({typingCooldownMs: next})}
+              />
+
+              <PrecisionSlider
+                label="Multi-Touch-Nachlaufzeit"
+                valueLabel={`${smart.multiTouchCooldownMs} ms`}
+                value={smart.multiTouchCooldownMs}
+                min={0}
+                max={600}
+                step={20}
+                onChange={(next) => onUpdateSmartDetection({multiTouchCooldownMs: next})}
+              />
+
+              <PrecisionSlider
+                label="Max. Fingergröße (Handballen)"
+                valueLabel={`${smart.maxFingerSize.toFixed(1)}`}
+                value={smart.maxFingerSize}
+                min={10}
+                max={24}
+                step={0.5}
+                disabled={!smart.palmRejection}
+                onChange={(next) => onUpdateSmartDetection({maxFingerSize: next})}
+              />
+
+              <PrecisionSlider
+                label="Force-Click-Schwelle (oben)"
+                valueLabel={`${smart.forceThreshold.toFixed(2)}`}
+                value={smart.forceThreshold}
+                min={0.9}
+                max={2.2}
+                step={0.05}
+                onChange={(next) => onUpdateSmartDetection({forceThreshold: next})}
+              />
 
               <div className="space-y-2.5 pt-2 border-t border-[var(--border-hairline)]">
                 <div className="flex items-center justify-between">
@@ -1171,23 +1268,15 @@ export function ConfiguratorPanel({
                   ))}
                 </div>
 
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between text-[12px]">
-                    <span className="text-[var(--text-secondary)]">Anzeigedauer</span>
-                    <span className="font-mono font-medium text-[var(--text-primary)]">
-                      {(config.overlay.durationMs / 1000).toFixed(1)} s
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={600}
-                    max={3000}
-                    step={100}
-                    value={config.overlay.durationMs}
-                    onChange={(e) => onUpdateOverlay({durationMs: Number(e.target.value)})}
-                    className="mac-range"
-                  />
-                </div>
+                <PrecisionSlider
+                  label="Anzeigedauer"
+                  valueLabel={`${(config.overlay.durationMs / 1000).toFixed(1)} s`}
+                  value={config.overlay.durationMs}
+                  min={600}
+                  max={3000}
+                  step={100}
+                  onChange={(next) => onUpdateOverlay({durationMs: next})}
+                />
 
                 <div className="flex items-center justify-between">
                   <span className="text-[13px] text-[var(--text-primary)]">Prozentwert anzeigen</span>
@@ -1250,26 +1339,16 @@ export function ConfiguratorPanel({
                 ))}
               </div>
 
-              <div>
-                <div className="mb-1.5 flex items-center justify-between text-[12px]">
-                  <span className="text-[var(--text-secondary)]">Rast-Intervall</span>
-                  <span className="font-mono font-medium text-[var(--text-primary)]">
-                    alle {config.haptics.stepIntervalPercent}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={5}
-                  max={25}
-                  step={5}
-                  value={config.haptics.stepIntervalPercent}
-                  disabled={!config.haptics.enabled}
-                  onChange={(e) =>
-                    onUpdateHaptics({stepIntervalPercent: Number(e.target.value)})
-                  }
-                  className="mac-range"
-                />
-              </div>
+              <PrecisionSlider
+                label="Rast-Intervall"
+                valueLabel={`alle ${config.haptics.stepIntervalPercent}%`}
+                value={config.haptics.stepIntervalPercent}
+                min={5}
+                max={25}
+                step={5}
+                disabled={!config.haptics.enabled}
+                onChange={(next) => onUpdateHaptics({stepIntervalPercent: next})}
+              />
             </div>
           </div>
         )}

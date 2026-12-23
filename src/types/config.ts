@@ -141,6 +141,10 @@ export interface SmartDetectionSettings {
   maxTapMs: number;
   /** Force-Click-Schwelle (zTotal) für Sekundär-Aktion */
   forceThreshold: number;
+  /** Sperrt die gegenüberliegende Randzone während und kurz nach einer Randgeste */
+  edgeSwitchLock: boolean;
+  /** Wartezeit nach Verlassen eines Randes, bevor der andere Rand reagiert (ms, 0 - 1200) */
+  oppositeEdgeCooldownMs: number;
 }
 
 export interface OverlaySettings {
@@ -279,6 +283,8 @@ export const SMART_PRESETS: Record<
       minTapMs: 45,
       maxTapMs: 240,
       forceThreshold: 1.55,
+      edgeSwitchLock: true,
+      oppositeEdgeCooldownMs: 650,
     },
   },
   balanced: {
@@ -296,6 +302,8 @@ export const SMART_PRESETS: Record<
       minTapMs: 35,
       maxTapMs: 280,
       forceThreshold: 1.35,
+      edgeSwitchLock: true,
+      oppositeEdgeCooldownMs: 420,
     },
   },
   responsive: {
@@ -313,6 +321,8 @@ export const SMART_PRESETS: Record<
       minTapMs: 20,
       maxTapMs: 340,
       forceThreshold: 1.15,
+      edgeSwitchLock: true,
+      oppositeEdgeCooldownMs: 220,
     },
   },
 };
@@ -479,14 +489,14 @@ export function formatActionSummary(action: TrackpadActionConfig): {
     }
     case 'shortcut': {
       if (action.mode === 'appleShortcut') {
-        const name = action.shortcutName.trim() || 'Fokus starten';
+        const name = (action.shortcutName ?? '').trim() || 'Fokus starten';
         return {
           title: name,
           detail: 'Apple Shortcut',
           iconKey: 'shortcut',
         };
       }
-      const script = action.scriptPath.trim() || '~/Scripts/toggle.sh';
+      const script = (action.scriptPath ?? '').trim() || '~/Scripts/toggle.sh';
       return {
         title: script.split('/').pop() || script,
         detail: 'Shell-Skript',
@@ -494,11 +504,17 @@ export function formatActionSummary(action: TrackpadActionConfig): {
       };
     }
     case 'hotkey': {
+      const mods = action.modifiers ?? {
+        command: false,
+        shift: false,
+        option: false,
+        control: false,
+      };
       const parts: string[] = [];
-      if (action.modifiers.control) parts.push('⌃');
-      if (action.modifiers.option) parts.push('⌥');
-      if (action.modifiers.shift) parts.push('⇧');
-      if (action.modifiers.command) parts.push('⌘');
+      if (mods.control) parts.push('⌃');
+      if (mods.option) parts.push('⌥');
+      if (mods.shift) parts.push('⇧');
+      if (mods.command) parts.push('⌘');
       parts.push(action.keyLabel || 'Leertaste');
       return {
         title: parts.join(''),
@@ -538,15 +554,27 @@ export function formatActionSummary(action: TrackpadActionConfig): {
         iconKey: 'windowSnap',
       };
     }
+    default:
+      return {
+        title: 'Play / Pause',
+        detail: 'Medienwiedergabe umgeschaltet',
+        iconKey: 'playPause',
+      };
   }
 }
 
 export function formatHotkeyString(action: HotkeyActionConfig): string {
+  const mods = action.modifiers ?? {
+    command: false,
+    shift: false,
+    option: false,
+    control: false,
+  };
   const parts: string[] = [];
-  if (action.modifiers.control) parts.push('⌃');
-  if (action.modifiers.option) parts.push('⌥');
-  if (action.modifiers.shift) parts.push('⇧');
-  if (action.modifiers.command) parts.push('⌘');
+  if (mods.control) parts.push('⌃');
+  if (mods.option) parts.push('⌥');
+  if (mods.shift) parts.push('⇧');
+  if (mods.command) parts.push('⌘');
   parts.push(action.keyLabel || 'Space');
   return parts.join('');
 }
